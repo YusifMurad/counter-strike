@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """
-Counter-Clone 2 - yerel CS tarzı FPS (botlara karşı, dalgalı).
+Counter-Clone 2 - local CS-style FPS (wave-based, against bots).
 
-Kurulum:  pip install ursina      Çalıştır:  python3 counter_clone.py
+Setup:    pip install ursina      Run:  python3 counter_clone.py
 
-WASD hareket · Space zıpla · Shift sessiz yürü · Ctrl eğil
-Sol tık ateş / karambit kesme · Sağ tık: nişan (AWP'de 2 kademe dürbün), karambitle saplama
-B mağaza (başlangıçta para var; tüfek, AWP, zırh, sağlık)
-Fare tekerleği veya 1 tüfek · 2 tabanca · 3 karambit · 4 AWP · 5 SMG · 6 pompalı · 7 Deagle (satın alınca)
-R şarjör · E skin değiştir · F silah inspect (animasyon) · Esc ana menü
-Sesler ilk açılışta cc_sounds klasörüne otomatik üretilir.
+WASD move · Space jump · Shift silent walk · Ctrl crouch
+Left click fire / karambit slash · Right click: aim (AWP 2-level scope), karambit stab
+B shop (starting money available; rifle, AWP, armor, health)
+Scroll wheel or 1 rifle · 2 pistol · 3 karambit · 4 AWP · 5 SMG · 6 shotgun · 7 Deagle (after purchase)
+R reload · E cycle skin · F weapon inspect (animation) · Esc main menu
+Sounds are auto-generated into the cc_sounds folder on first run.
 
-Yeni: sağ üstte taktik radar (düşünen/gören botlar turuncu, diğerleri kırmızı) ·
-kill serisi (streak) bonus kredileri ve ekran mesajları · "Kabus" zorluk kademesi ·
-seri ve Deagle görevleri.
+New: tactical radar top-right (thinking/spotting bots orange, others red) ·
+kill streak bonus credits and on-screen messages · "Nightmare" difficulty tier ·
+streak and Deagle missions.
 """
 import os, random, math, heapq, struct, wave, tempfile
 from pathlib import Path
@@ -24,21 +24,21 @@ TEST = bool(os.environ.get('CC_TEST'))
 app = Ursina(title='Counter-Clone 2', borderless=False,
              window_type='offscreen' if TEST else 'onscreen')
 window.exit_button.visible = False
-# GPU'suz / zayıf laptop ayarları: çözünürlük düşürülür, uzak çizim kısılır, efektler azaltılır.
+# Low-end / GPU-less laptop settings: resolution lowered, draw distance limited, effects reduced.
 LOW_END = not TEST and os.environ.get('CC_HIGH') is None
-MAX_BOTS = 6 if LOW_END else 30          # dalga başına üst sınır (AI ve çizim yükü)
-DECAL_MAX = 20 if LOW_END else 60        # duvardaki iz sayısı
-BLOOD_N = 3 if LOW_END else 6            # kan parçacığı sayısı
+MAX_BOTS = 6 if LOW_END else 30          # upper limit per wave (AI and draw load)
+DECAL_MAX = 20 if LOW_END else 60        # maximum bullet decals on walls
+BLOOD_N = 3 if LOW_END else 6            # number of blood particles
 window.fps_counter.enabled = not LOW_END
 if LOW_END:
     window.size = (1280, 720)
-    camera.clip_plane_far = 80           # uzak geometri çizilmez
+    camera.clip_plane_far = 80           # far geometry not drawn
 camera.fov = 95
-if TEST:  # offscreen testte fare kilidi yok
+if TEST:  # no mouse lock in offscreen test
     type(mouse).locked = property(lambda self: False, lambda self, v: None)
     type(mouse).visible = property(lambda self: False, lambda self, v: None)
 
-# ================================================================ SESLER (prosedürel)
+# ================================================================ SOUNDS (procedural)
 SR = 22050
 
 
@@ -53,13 +53,13 @@ def _lp(data, a):
 
 
 def gen_gun(dur, f, crack, rumble, post=1.0):
-    # gerçekçi silah sesi: tok gövde (düşük frekans) + kısa çatlak + uzun, boğuk kuyruk
+    # realistic gun sound: punchy body (low freq) + short crack + long muffled tail
     n = int(SR * dur); hi = _lp(_noise(n), .35); lo = _lp(_noise(n), rumble); out = []
     for i in range(n):
         t = i / SR
         out.append(.8 * math.sin(6.283 * f * t) * math.exp(-t * 16)
                    + .7 * hi[i] * math.exp(-t * crack) + 2.5 * lo[i] * math.exp(-t * 3.5))
-    if post < 1:  # uzaktan gelen, boğuk ses
+    if post < 1:  # muffled sound from a distance
         out = _lp([math.tanh(x * 1.5) for x in out], post)
     return out
 
@@ -77,7 +77,7 @@ def gen_hit():
             for i in range(int(SR * .15))]
 
 
-def gen_step():  # yumuşak 'tok' ayak sesi
+def gen_step():  # soft 'thud' footstep sound
     n = int(SR * .14); ns = _lp(_noise(n), .05)
     return [(ns[i] * 4 + math.sin(6.283 * 80 * i / SR)) * math.exp(-i / SR * 28) for i in range(n)]
 
@@ -95,7 +95,7 @@ def gen_tick(f=1000, d=.05):
     return [math.sin(6.283 * f * i / SR) * math.exp(-i / SR * 70) * .25 for i in range(int(SR * d))]
 
 
-def gen_tink():  # bıçak dönüşünde metalik tınlama
+def gen_tink():  # metallic ring during knife spin
     n = int(SR * .35)
     return [(math.sin(6.283 * 2900 * i / SR) * .6 + math.sin(6.283 * 4300 * i / SR) * .4) * math.exp(-i / SR * 22) for i in range(n)]
 
@@ -113,7 +113,7 @@ SPECS = {
     'smg': lambda: gen_gun(.45, 230, 110, .015), 'shotgun': lambda: gen_gun(.9, 75, 40, .006),
     'deagle': lambda: gen_gun(.6, 110, 60, .01),
 }
-def norm(d):  # kırpılmayı önle: tepe değeri .85'e ölçekle
+def norm(d):  # prevent clipping: scale peak to .85
     pk = max(1e-6, max(abs(x) for x in d)); return [x * .85 / pk for x in d]
 
 
@@ -124,25 +124,25 @@ except OSError:
     snd_dir = Path(tempfile.gettempdir()) / 'cc_sounds'; snd_dir.mkdir(exist_ok=True)
 SFX = {}
 for name, fn in SPECS.items():
-    path = snd_dir / f'{name}_v5.wav'  # v5: yeni ses üretimi (eski v4 dosyaları kullanılmaz)
+    path = snd_dir / f'{name}_v5.wav'  # v5: new sound generation (old v4 files not used)
     if not path.exists():
         with wave.open(str(path), 'wb') as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR)
             w.writeframes(b''.join(struct.pack('<h', int(max(-1, min(1, x)) * 30000)) for x in norm(fn())))
     SFX[name] = [app.loader.loadSfx(str(path)) for _ in range(3)]
-    SFX[name].append(0)  # son eleman: round-robin sayacı
+    SFX[name].append(0)  # last element: round-robin counter
 
 
-# Kullanıcının kendi ses dosyaları (cc_sounds klasöründe). Bulunamazsa üretilmiş ses kullanılır.
+# User's own sound files (in cc_sounds folder). Falls back to generated sounds if not found.
 CUSTOM_SFX = {'step': 'valorant-footstep.mp3', 'reload': 'y2mate_Yhp3vNo.mp3'}
-VOL_MUL = {'step': 1.6, 'reload': .45, 'swing': .45}   # ayak sesi biraz artırıldı, şarjör sesi azaltıldı
+VOL_MUL = {'step': 1.6, 'reload': .45, 'swing': .45}   # footstep volume slightly raised, reload volume lowered
 for name, fname in CUSTOM_SFX.items():
     f = snd_dir / fname
     if f.exists():
         try:
             SFX[name] = [app.loader.loadSfx(str(f)) for _ in range(3)]; SFX[name].append(0)
         except Exception as e:
-            print('ses yüklenemedi:', fname, e)
+            print('failed to load sound:', fname, e)
 
 
 def play(name, vol=1.0):
@@ -152,7 +152,7 @@ def play(name, vol=1.0):
     s = pool[i]; s.setVolume(min(1.0, vol)); s.setPlayRate(random.uniform(.94, 1.06)); s.play()
 
 
-# ================================================================ HARİTA
+# ================================================================ MAP
 HALF, CELL = 80, 2
 N = HALF * 2 // CELL
 boxes = []
@@ -163,10 +163,10 @@ BCOLS = [color.hex(c) for c in ('#8a7a5c', '#7d8a6e', '#8c6f5a', '#6f7d8c', '#9a
 CRATE = color.hex('#6b4f2a')
 
 
-STATIC_GROUPS = {}   # aynı dokudaki kutular bir ebeveyn altında toplanır ve sonunda tek mesh olur
+STATIC_GROUPS = {}   # boxes with same texture are grouped under one parent and combined into a single mesh
 
 
-def _static_group(tex, x, z):  # 20 m'lik parçalar: ışın testi yalnızca yakın parçaların üçgenlerine bakar
+def _static_group(tex, x, z):  # 20 m chunks: raycasts only check nearby triangles
     key = (tex, int((x + HALF) // 20), int((z + HALF) // 20))
     if key not in STATIC_GROUPS: STATIC_GROUPS[key] = Entity(texture=tex)
     return STATIC_GROUPS[key]
@@ -174,7 +174,7 @@ def _static_group(tex, x, z):  # 20 m'lik parçalar: ışın testi yalnızca yak
 
 def block(x, z, w, d, h=5, col=None, tex='brick'):
     e = Entity(parent=_static_group(tex, x, z), model='cube', position=(x, h / 2, z), scale=(w, h, d),
-               color=col or BCOLS[0], texture=tex, texture_scale=(max(w, d) / 3, h / 3))  # doku ölçeği için şart
+               color=col or BCOLS[0], texture=tex, texture_scale=(max(w, d) / 3, h / 3))  # required for texture scaling
     boxes.append((x - w / 2, x + w / 2, z - d / 2, z + d / 2))
     return e
 
@@ -210,16 +210,16 @@ for gx in (-52, -26, 0, 26, 52):
     for gz in (-40, -14, 14, 40, 64):
         if random.random() < .82: building(gx, gz)
         else: block(gx, gz, 3, 3, h=2.2, col=CRATE, tex='white_cube')
-for _ in range(90):  # sokak siperleri
+for _ in range(90):  # street cover objects
     x, z = random.uniform(-74, 74), random.uniform(-62, 74)
     w, d, h = random.choice([(2.5, 2.5, 2.4), (8, 1, 1.6), (1, 8, 1.6), (3, 3, 3)])
     if any(x - w / 2 - 2.5 < b[1] and x + w / 2 + 2.5 > b[0] and z - d / 2 - 2.5 < b[3] and z + d / 2 + 2.5 > b[2] for b in boxes):
         continue
     block(x, z, w, d, h=h, col=CRATE, tex='white_cube')
-for _g in STATIC_GROUPS.values():   # doku başına tek mesh + mesh çarpışması (raycast'ler de çalışır)
+for _g in STATIC_GROUPS.values():   # one mesh per texture + mesh collider (raycasts work too)
     _g.combine(); _g.collider = 'mesh'
 
-# ================================================================ YOL BULMA (A*)
+# ================================================================ PATHFINDING (A*)
 blocked = [[False] * N for _ in range(N)]
 
 
@@ -252,7 +252,7 @@ def astar(s, g):
     if not g or not s: return None
     NN = N * N; start = s[0] * N + s[1]; goal = g[0] * N + g[1]
     if start == goal: return []
-    gc = [1e9] * NN; came = [-1] * NN; gc[start] = 0.0   # düz listeler: dict'e göre çok daha hızlı
+    gc = [1e9] * NN; came = [-1] * NN; gc[start] = 0.0   # flat lists: much faster than dicts
     openh = [(0.0, start)]; it = 0
     while openh and it < 6000:
         it += 1; _, c = heapq.heappop(openh)
@@ -284,27 +284,27 @@ def random_node():
 def free(p): i, j = w2c(p.x, p.z); return not blocked[i][j]
 
 
-# ================================================================ OYUNCU
-# ================================================================ CS TARZI HAREKET (Source/CS2 fiziği)
-# Birimler metre ve saniye. Katsayılar CS2'deki sv_accelerate / sv_friction / sv_airaccelerate / gravity
-# oranlarına göre ayarlandı; oyunun koşu hızı (7 m/s) korunarak ölçeklendi.
-CS_ACCEL = 5.5        # yerde hızlanma (durma -> yön değiştirme hissi burada oluşur)
-CS_FRICTION = 5.2     # yerde sürtünme: bırakınca kontrollü yavaşlama, karşı tuş bu yüzden etkili
-CS_STOP = 1.9         # bu hızın altında sürtünme sabit kalır (sürçmeden hızlı durma)
-CS_AIR_ACCEL = 12.0   # havada hızlanma
-CS_AIR_CAP = .6       # havada yön değiştirmenin etkili hız sınırı (~30 birim): hava kontrolü sınırlı
-CS_GRAV = 15.2        # yerçekimi (800 birim/s²)
-CS_JUMP_V = 5.9       # zıplama başlangıç hızı
-CS_MAX_H = 9.5        # bunny hop ile bile aşılamayan yatay hız sınırı (sınırsız hız yok)
-CS_RADIUS = .35       # oyuncu yarıçapı (duvar çarpışması)
+# ================================================================ PLAYER
+# ================================================================ CS-STYLE MOVEMENT (Source/CS2 physics)
+# Units: metres and seconds. Coefficients calibrated to CS2 sv_accelerate / sv_friction / sv_airaccelerate / gravity
+# ratios, scaled to preserve the game's run speed (7 m/s).
+CS_ACCEL = 5.5        # ground acceleration (stop -> direction-change feel comes from here)
+CS_FRICTION = 5.2     # ground friction: controlled deceleration on release, counter-strafing effective
+CS_STOP = 1.9         # friction constant below this speed (quick stop without sliding)
+CS_AIR_ACCEL = 12.0   # air acceleration
+CS_AIR_CAP = .6       # effective speed cap for air direction change (~30 units): limited air control
+CS_GRAV = 15.2        # gravity (800 units/s²)
+CS_JUMP_V = 5.9       # jump initial velocity
+CS_MAX_H = 9.5        # horizontal speed cap that cannot be exceeded even with bunny hop
+CS_RADIUS = .35       # player radius (wall collision)
 
 
 class CSPlayer(FirstPersonController):
-    """FirstPersonController'ın bakış/kamera yapısını korur; hareketi Source tarzı fizikle yeniden yazar."""
+    """Preserves FirstPersonController's look/camera structure; rewrites movement with Source-style physics."""
     def __init__(self, **kw):
         super().__init__(**kw)
-        self.cv = Vec3(0, 0, 0)       # hız vektörü (y dahil)
-        self.jump_req = False          # zıplama tuşu: sadece basıldığı karede ve yerdeyse geçerli
+        self.cv = Vec3(0, 0, 0)       # velocity vector (y included)
+        self.jump_req = False          # jump key: valid only on the frame pressed and when grounded
 
     def input(self, key):
         if key == 'space': self.jump_req = True
@@ -322,7 +322,7 @@ class CSPlayer(FirstPersonController):
             n = max(0.0, s - max(s, CS_STOP) * CS_FRICTION * dt) / s
             self.cv.x *= n; self.cv.z *= n
 
-    def _move_h(self, dx, dz):                    # yatay hareket: duvara çarpınca kayarak ilerle
+    def _move_h(self, dx, dz):                    # horizontal movement: slide along walls on collision
         for h in (.3, 1.2):
             m = Vec3(dx, 0, dz); d = m.length()
             if d < 1e-6: break
@@ -339,17 +339,17 @@ class CSPlayer(FirstPersonController):
 
     def update(self):
         dt = min(time.dt, 1 / 30)
-        self.rotation_y += mouse.velocity[0] * self.mouse_sensitivity[1]          # fare bakışı (FPC ile aynı)
+        self.rotation_y += mouse.velocity[0] * self.mouse_sensitivity[1]          # mouse look (same as FPC)
         self.camera_pivot.rotation_x -= mouse.velocity[1] * self.mouse_sensitivity[0]
         self.camera_pivot.rotation_x = clamp(self.camera_pivot.rotation_x, -90, 90)
 
         wish = self.forward * (held_keys['w'] - held_keys['s']) + self.right * (held_keys['d'] - held_keys['a'])
         wish.y = 0; has = wish.length() > .01
         wd = wish.normalized() if has else Vec3(0, 0, 0)
-        full = max(0.0, self.speed)                                           # o anki maks. yürüme/koşma hızı
+        full = max(0.0, self.speed)                                           # current max walk/run speed
         jump = self.jump_req; self.jump_req = False
 
-        if self.grounded and jump and full > 0:                               # zıplama: friction uygulanmadan -> hız korunur
+        if self.grounded and jump and full > 0:                               # jump: before friction -> speed is preserved
             self.cv.y = CS_JUMP_V; self.grounded = False
         if self.grounded:
             self._friction(dt); self.cv.y = 0
@@ -387,7 +387,7 @@ def make_noise(pos, radius):
             b.hear(pos)
 
 
-# ================================================================ SİLAHLAR (viewmodel)
+# ================================================================ WEAPONS (viewmodel)
 DARK, GLOVE, SLEEVE, CUFF = color.hex('#1c1c1f'), color.hex('#4a4a54'), color.hex('#4d5d3e'), color.hex('#202226')
 vm = Entity(parent=camera)
 
@@ -396,19 +396,19 @@ def mk(parent, pos, sc, col, rot=(0, 0, 0)):
     return Entity(parent=parent, model='cube', position=pos, scale=sc, color=col, rotation=rot)
 
 
-def arm(parent, wrist, elbow, w=.1):  # bilekten dirseğe uzanan, doğru yönlenmiş ön kol + manşet
+def arm(parent, wrist, elbow, w=.1):  # forearm from wrist to elbow, correctly oriented + cuff
     wr, el = Vec3(*wrist), Vec3(*elbow); d = wr - el; L = d.length(); n = d.normalized()
     rot = (-math.degrees(math.asin(d.y / L)), math.degrees(math.atan2(d.x, d.z)), 0)
     mk(parent, (wr + el) / 2 - n * .02, (w, w * .92, L - .02), SLEEVE, rot)
     mk(parent, wr - n * .045, (w + .02, w * .92 + .015, .08), CUFF, rot)
 
 
-def hand(parent, pos, thumb=1, sc=1.0):  # avuç + dört parmak + başparmak (parmaklar öne doğru)
+def hand(parent, pos, thumb=1, sc=1.0):  # palm + four fingers + thumb (fingers pointing forward)
     x, y, z = pos
-    mk(parent, (x, y, z), (.095 * sc, .075 * sc, .09 * sc), GLOVE)                       # avuç
-    for fx in (-.03, -.01, .01, .03):                                                    # parmaklar
+    mk(parent, (x, y, z), (.095 * sc, .075 * sc, .09 * sc), GLOVE)                       # palm
+    for fx in (-.03, -.01, .01, .03):                                                    # fingers
         mk(parent, (x + fx * sc, y - .005 * sc, z + .085 * sc), (.02 * sc, .045 * sc, .075 * sc), GLOVE)
-    mk(parent, (x - .055 * thumb * sc, y + .005 * sc, z + .03 * sc), (.03 * sc, .035 * sc, .07 * sc), GLOVE, (0, 25 * thumb, 0))  # başparmak
+    mk(parent, (x - .055 * thumb * sc, y + .005 * sc, z + .03 * sc), (.03 * sc, .035 * sc, .07 * sc), GLOVE, (0, 25 * thumb, 0))  # thumb
 
 
 def build_rifle():
@@ -417,11 +417,11 @@ def build_rifle():
            mk(r, (0, -.03, -.25), (.06, .11, .28), DARK, (-8, 0, 0))]
     mk(r, (0, .015, .55), (.025, .025, .4), DARK); mk(r, (0, -.14, .12), (.045, .2, .08), DARK, (18, 0, 0))
     mk(r, (0, .07, 0), (.02, .04, .04), DARK); mk(r, (0, .05, .72), (.01, .05, .01), DARK)
-    mk(r, (0, -.13, .3), (.05, .15, .07), DARK, (-10, 0, 0))            # şarjör
-    mk(r, (0, -.085, .15), (.02, .05, .1), DARK)                          # tetik koruyucu
-    mk(r, (0, .075, .25), (.03, .02, .12), GLOVE)                         # sürgü kolu
-    mk(r, (0, .015, .8), (.04, .04, .06), DARK)                           # namlu ağzı freni
-    mk(r, (0, -.02, -.02), (.075, .02, .3), GLOVE)                        # üst kasa şeridi
+    mk(r, (0, -.13, .3), (.05, .15, .07), DARK, (-10, 0, 0))            # magazine
+    mk(r, (0, -.085, .15), (.02, .05, .1), DARK)                          # trigger guard
+    mk(r, (0, .075, .25), (.03, .02, .12), GLOVE)                         # charging handle
+    mk(r, (0, .015, .8), (.04, .04, .06), DARK)                           # muzzle brake
+    mk(r, (0, -.02, -.02), (.075, .02, .3), GLOVE)                        # upper receiver rail
     hand(r, (.03, -.1, -.08)); hand(r, (0, -.08, .45), -1)
     arm(r, (.03, -.11, -.15), (.26, -.36, -.78)); arm(r, (0, -.1, .4), (-.3, -.38, -.05))
     f = mk(r, (0, .02, .8), (.1, .1, .01), color.yellow); f.enabled = False
@@ -432,10 +432,10 @@ def build_pistol():
     r = Entity(parent=vm); sk = []
     sk += [mk(r, (0, .02, .1), (.07, .08, .3), DARK)]
     mk(r, (0, -.03, .08), (.065, .06, .26), DARK); mk(r, (0, -.11, -.02), (.06, .16, .08), DARK, (-12, 0, 0))
-    mk(r, (0, -.2, -.03), (.05, .12, .07), DARK, (-12, 0, 0))             # şarjör (kabzada)
-    mk(r, (0, -.09, .07), (.02, .04, .07), DARK)                          # tetik koruyucu
-    mk(r, (0, .07, .36), (.02, .03, .02), DARK)                           # ön dişli
-    mk(r, (.045, -.12, -.02), (.01, .12, .06), GLOVE)                     # kabza kaplaması
+    mk(r, (0, -.2, -.03), (.05, .12, .07), DARK, (-12, 0, 0))             # magazine (kabzada)
+    mk(r, (0, -.09, .07), (.02, .04, .07), DARK)                          # trigger guard
+    mk(r, (0, .07, .36), (.02, .03, .02), DARK)                           # front sight
+    mk(r, (.045, -.12, -.02), (.01, .12, .06), GLOVE)                     # grip panel
     hand(r, (0, -.1, 0)); hand(r, (-.04, -.12, .1), -1, .9)
     arm(r, (0, -.1, -.07), (.22, -.36, -.72)); arm(r, (-.04, -.13, .04), (-.3, -.4, -.4))
     f = mk(r, (0, .03, .33), (.08, .08, .01), color.yellow); f.enabled = False
@@ -448,9 +448,9 @@ def build_awp():
     sk.append(mk(r, (0, -.005, .47), (.07, .08, .34), DARK)); mk(r, (0, .015, .8), (.028, .028, .75), DARK); mk(r, (0, .015, 1.18), (.045, .045, .09), DARK)
     mk(r, (0, .09, .1), (.045, .045, .38), DARK); mk(r, (0, .09, .32), (.065, .065, .06), DARK); mk(r, (0, .09, -.1), (.065, .065, .06), DARK)
     mk(r, (.06, .03, -.02), (.02, .02, .1), DARK, (0, 0, 20)); mk(r, (0, -.1, .0), (.045, .13, .1), DARK)
-    mk(r, (0, -.2, .5), (.06, .1, .12), DARK, (-6, 0, 0))                 # şarjör
-    mk(r, (0, .05, -.2), (.08, .03, .2), GLOVE)                           # yanak dayama
-    mk(r, (0, .015, 1.05), (.055, .055, .08), DARK)                       # susturucu gövdesi
+    mk(r, (0, -.2, .5), (.06, .1, .12), DARK, (-6, 0, 0))                 # magazine
+    mk(r, (0, .05, -.2), (.08, .03, .2), GLOVE)                           # cheek rest
+    mk(r, (0, .015, 1.05), (.055, .055, .08), DARK)                       # suppressor body
     hand(r, (.03, -.1, -.1)); hand(r, (0, -.08, .5), -1)
     arm(r, (.03, -.11, -.17), (.26, -.36, -.8)); arm(r, (0, -.1, .43), (-.3, -.38, 0))
     f = mk(r, (0, .02, 1.3), (.15, .15, .01), color.yellow); f.enabled = False
@@ -458,75 +458,75 @@ def build_awp():
 
 
 KN = None
-KNIFE_RUN = 1.25  # bıçak tutulurken koşu hızı çarpanı
-KN_TILT = 0      # bıçak ucu tilt açısı (0 = ufuk paralel, eksi = aşağı bakar)
+KNIFE_RUN = 1.25  # run speed multiplier while holding knife
+KN_TILT = 0      # blade tip tilt angle (0 = level, negative = points down)
 
 
-def build_knife():  # Valorant tarzı karambit: halkadan parmakla tutulur, bıçak yay şeklinde
+def build_knife():  # Valorant-style karambit: finger through ring, curved blade
     global KN
     k = Entity(parent=vm); KN = Entity(parent=k); sk = []; R = .2; O = Vec3(0, 0, .075); RING = color.hex('#aab0b8')
-    for i in range(10):  # halka (deşik) - dönüş pivotu orijinde
+    for i in range(10):  # ring (hollow) - rotation pivot at origin
         a = math.radians(i * 36)
         mk(KN, (0, .04 * math.sin(a), .04 * math.cos(a)), (.022, .016, .02), RING, (math.degrees(a) + 90, 0, 0))
-    mk(KN, (0, 0, .05), (.03, .03, .05), DARK)                                   # halka-sap köprüsü
+    mk(KN, (0, 0, .05), (.03, .03, .05), DARK)                                   # ring-to-handle bridge
     for th in range(0, 100, 5):
         a = math.radians(th + 2.5); u = Vec3(0, math.cos(a), math.sin(a)); C = Vec3(0, -R, 0) + O
         L = R * math.radians(5) * 1.2
-        if th < 45:                                                               # sap
+        if th < 45:                                                               # handle
             mk(KN, C + u * (R - .02), (.03, .04, L), DARK, (th + 2.5, 0, 0))
-            sk.append(mk(KN, C + u * (R + .002), (.034, .012, L), DARK, (th + 2.5, 0, 0)))   # renkli sırt şeridi
-        else:                                                                     # bıçak: uca doğru incelir
+            sk.append(mk(KN, C + u * (R + .002), (.034, .012, L), DARK, (th + 2.5, 0, 0)))   # colored spine strip
+        else:                                                                     # blade: tapers toward tip
             t = (th - 45) / 55; w = .055 * (1 - t) + .008
             sk.append(mk(KN, C + u * (R - w / 2), (.012, w, L), DARK, (th + 2.5, 0, 0)))
-    for th in (52, 62, 72):                                                       # bıçak tabanındaki dişler
+    for th in (52, 62, 72):                                                       # serrations at blade base
         a = math.radians(th); u = Vec3(0, math.cos(a), math.sin(a)); C = Vec3(0, -R, 0) + O
         sk.append(mk(KN, C + u * (R - .06), (.012, .026, .024), DARK, (th + 30, 0, 0)))
-    # el: işaret parmağı halkadan geçiyor
+    # hand: index finger through ring
     hand(k, (.07, -.1, -.07), 1, .95)
-    mk(k, (.03, 0, 0), (.11, .022, .022), GLOVE)                                  # halkadan geçen parmak
-    mk(k, (.07, -.045, -.03), (.03, .07, .03), GLOVE, (-20, 0, 0))                # parmak kökü
-    for x in (.04, .07, .1): mk(k, (x, -.15, -.04), (.026, .05, .05), GLOVE)      # kıvrık parmaklar
+    mk(k, (.03, 0, 0), (.11, .022, .022), GLOVE)                                  # finger through ring
+    mk(k, (.07, -.045, -.03), (.03, .07, .03), GLOVE, (-20, 0, 0))                # finger base
+    for x in (.04, .07, .1): mk(k, (x, -.15, -.04), (.026, .05, .05), GLOVE)      # curled fingers
     arm(k, (.08, -.12, -.13), (.2, -.36, -.5), .085)
     return k, sk, None
 
 
-def build_smg():  # kompakt SMG: kısa kasa, öne eğik şarjör, katlanır dipçik
+def build_smg():  # compact SMG: short receiver, angled magazine, folding stock
     r = Entity(parent=vm); sk = []
     sk += [mk(r, (0, .005, .1), (.075, .1, .36), DARK), mk(r, (0, -.005, .33), (.07, .07, .14), DARK)]
-    mk(r, (0, .005, .46), (.03, .03, .14), DARK); mk(r, (0, .005, .55), (.045, .045, .06), DARK)   # namlu + susturucu
-    mk(r, (0, .02, -.09), (.06, .09, .18), DARK); mk(r, (0, .065, .06), (.028, .03, .3), GLOVE)    # kasa arkası + ray
-    mk(r, (0, -.02, -.22), (.035, .07, .035), DARK)                                               # dipçik kolu
-    mk(r, (0, -.15, .07), (.045, .22, .07), DARK, (-16, 0, 0))                                    # şarjör
-    mk(r, (0, -.1, -.01), (.03, .06, .05), DARK)                                                  # tetik kılıfı
-    mk(r, (0, -.115, -.09), (.045, .12, .07), DARK, (-14, 0, 0))                                  # kabza
+    mk(r, (0, .005, .46), (.03, .03, .14), DARK); mk(r, (0, .005, .55), (.045, .045, .06), DARK)   # barrel + suppressor
+    mk(r, (0, .02, -.09), (.06, .09, .18), DARK); mk(r, (0, .065, .06), (.028, .03, .3), GLOVE)    # rear receiver + rail
+    mk(r, (0, -.02, -.22), (.035, .07, .035), DARK)                                               # stock arm
+    mk(r, (0, -.15, .07), (.045, .22, .07), DARK, (-16, 0, 0))                                    # magazine
+    mk(r, (0, -.1, -.01), (.03, .06, .05), DARK)                                                  # trigger housing
+    mk(r, (0, -.115, -.09), (.045, .12, .07), DARK, (-14, 0, 0))                                  # grip
     hand(r, (.02, -.12, -.09)); hand(r, (0, -.08, .3), -1)
     arm(r, (.02, -.13, -.16), (.25, -.36, -.8)); arm(r, (0, -.1, .27), (-.3, -.38, -.05))
     f = mk(r, (0, .005, .6), (.09, .09, .01), color.yellow); f.enabled = False
     return r, sk, f
 
 
-def build_shotgun():  # pompalı: uzun namlu, kayan ön kol, sağlam kundak
+def build_shotgun():  # pump-action: long barrel, sliding forend, solid stock
     r = Entity(parent=vm); sk = []
     sk += [mk(r, (0, 0, .1), (.085, .1, .5), DARK), mk(r, (0, -.02, -.3), (.08, .13, .34), DARK, (-6, 0, 0))]
-    mk(r, (0, .03, .55), (.045, .045, .7), DARK)                                                 # namlu
-    mk(r, (0, -.03, .5), (.035, .035, .6), DARK)                                                 # magazin tüpü
-    sk.append(mk(r, (0, -.04, .33), (.075, .07, .2), DARK))                                      # pompa ön kolu
-    mk(r, (0, .05, -.2), (.08, .03, .2), GLOVE)                                                  # yanak dayama
-    mk(r, (0, -.1, .05), (.03, .05, .08), DARK)                                                  # tetik koruyucu
+    mk(r, (0, .03, .55), (.045, .045, .7), DARK)                                                 # barrel
+    mk(r, (0, -.03, .5), (.035, .035, .6), DARK)                                                 # magazine tube
+    sk.append(mk(r, (0, -.04, .33), (.075, .07, .2), DARK))                                      # pump forend
+    mk(r, (0, .05, -.2), (.08, .03, .2), GLOVE)                                                  # cheek rest
+    mk(r, (0, -.1, .05), (.03, .05, .08), DARK)                                                  # trigger guard
     hand(r, (.03, -.1, -.1)); hand(r, (0, -.08, .34), -1, 1.05)
     arm(r, (.03, -.11, -.17), (.26, -.36, -.8)); arm(r, (0, -.1, .3), (-.3, -.38, -.05))
     f = mk(r, (0, .03, .92), (.12, .12, .01), color.yellow); f.enabled = False
     return r, sk, f
 
 
-def build_deagle():  # ağır tabanca: kalın slayt, uzun kabza
+def build_deagle():  # heavy pistol: thick slide, long grip
     r = Entity(parent=vm); sk = []
     sk += [mk(r, (0, .03, .1), (.085, .12, .36), DARK)]
     mk(r, (0, -.03, .08), (.085, .09, .3), DARK)
     mk(r, (0, -.13, -.02), (.075, .2, .1), DARK, (-14, 0, 0))
     mk(r, (0, -.2, -.04), (.065, .08, .08), DARK, (-14, 0, 0))
     mk(r, (0, -.07, .07), (.03, .05, .08), DARK)
-    mk(r, (.05, -.13, -.02), (.012, .17, .085), GLOVE)                                           # kabza kaplaması
+    mk(r, (.05, -.13, -.02), (.012, .17, .085), GLOVE)                                           # grip panel
     mk(r, (0, .08, .33), (.04, .04, .03), DARK)
     hand(r, (0, -.1, 0)); hand(r, (-.04, -.12, .1), -1, .9)
     arm(r, (0, -.1, -.07), (.22, -.36, -.72)); arm(r, (-.04, -.13, .04), (-.3, -.4, -.4))
@@ -538,71 +538,71 @@ def sk(n, c, tex=None): return dict(name=n, color=color.hex(c), texture=tex, hex
 
 
 WDESC = {
-    'rifle': 'Otomatik. Orta menzilde dengeli; hareket edince isabet düşer.',
-    'pistol': 'Yarı otomatik. Hızlı çekilir, yedek silah olarak ideal.',
-    'awp': 'Tek atışlık keskin nişancı. Dürbünle nokta atışı, her atıştan sonra sürgü.',
-    'knife': 'Yakın dövüş. Sol tık kesik (35), sağ tık saplama (60, arkadan 100). Y ile fırıldak.',
-    'smg': 'Çok hızlı otomatik. Düşük hasar ve düşük geri tepme. Sağ tık: kırmızı nokta dürbün (yakınlaştırma).',
-    'shotgun': 'Pompalı. Tek atışta 8 saçma parçası: yakında ölümcül, uzakta etkisiz. Her atıştan sonra sürgü.',
-    'deagle': 'Ağır tabanca. Yavaş ama çok güçlü; kafaya tek vuruş öldürür.',
+    'rifle': 'Automatic. Balanced at medium range; accuracy drops while moving.',
+    'pistol': 'Semi-automatic. Quick to draw, ideal as a sidearm.',
+    'awp': 'One-shot sniper. Pinpoint accuracy when scoped, bolt-action after each shot.',
+    'knife': 'Melee. Left click slash (35), right click stab (60, backstab 100). Y to spin.',
+    'smg': 'Very fast automatic. Low damage and low recoil. Right click: red dot sight (zoom).',
+    'shotgun': 'Pump-action. 8 pellets per shot: lethal at close range, ineffective at distance. Pump after each shot.',
+    'deagle': 'Heavy pistol. Slow but very powerful; one headshot kills.',
 }
 W = {
-    'rifle': dict(label='Tüfek', owned=False, build=build_rifle, mag=30, ammo=30, rate=.1, dmg=26, spread=.008, kick=.9, auto=True,
-                  snd='rifle', skins=[sk('Fabrika', '#4a4f57'), sk('Kırmızı Ağ', '#c0392b', 'brick'), sk('Mavi Çelik', '#2e86de', 'noise'),
-                                      sk('Altın Kaplama', '#d4af37'), sk('Neon Yeşil', '#39ff14', 'white_cube'),
-                                      sk('Gece Kamuflajı', '#2f3b2a', 'noise'), sk('Hex Dalga', '#1d4f8a'), sk('Lav Çatlağı', '#1a0500'),
-                                      sk('Galaksi', '#0b0a24'), sk('Karbon', '#15171a')]),
-    'pistol': dict(label='Tabanca', owned=True, build=build_pistol, mag=12, ammo=12, rate=.25, dmg=22, spread=.005, kick=.9, auto=False,
-                   snd='pistol', skins=[sk('Fabrika', '#55585e'), sk('Okyanus', '#1f6fb2', 'noise'), sk('Kan Kırmızısı', '#a3121a'),
-                                        sk('Altın', '#d4af37'), sk('Mor Gece', '#6a2c91', 'noise'), sk('Krom', '#8a929c'),
-                                        sk('Devre', '#071a12'), sk('Glitch', '#101010'), sk('Bakır', '#7a3b1e')]),
+    'rifle': dict(label='Rifle', owned=False, build=build_rifle, mag=30, ammo=30, rate=.1, dmg=26, spread=.008, kick=.9, auto=True,
+                  snd='rifle', skins=[sk('Factory', '#4a4f57'), sk('Red Web', '#c0392b', 'brick'), sk('Blue Steel', '#2e86de', 'noise'),
+                                      sk('Gold Plated', '#d4af37'), sk('Neon Green', '#39ff14', 'white_cube'),
+                                      sk('Night Camo', '#2f3b2a', 'noise'), sk('Hex Wave', '#1d4f8a'), sk('Lava Crack', '#1a0500'),
+                                      sk('Galaxy', '#0b0a24'), sk('Carbon', '#15171a')]),
+    'pistol': dict(label='Pistol', owned=True, build=build_pistol, mag=12, ammo=12, rate=.25, dmg=22, spread=.005, kick=.9, auto=False,
+                   snd='pistol', skins=[sk('Factory', '#55585e'), sk('Ocean', '#1f6fb2', 'noise'), sk('Blood Red', '#a3121a'),
+                                        sk('Gold', '#d4af37'), sk('Purple Night', '#6a2c91', 'noise'), sk('Chrome', '#8a929c'),
+                                        sk('Circuit', '#071a12'), sk('Glitch', '#101010'), sk('Copper', '#7a3b1e')]),
     'awp': dict(label='AWP', owned=False, build=build_awp, mag=5, ammo=5, rate=1.45, dmg=115, spread=.07, kick=2.2, auto=False,
-                snd='awp', skins=[sk('Fabrika', '#3b4048'), sk('Orman', '#3f5a34', 'noise'), sk('Buz', '#8fd3f4', 'noise'),
-                                  sk('Kızıl Ejder', '#a3121a', 'brick'), sk('Altın', '#d4af37'), sk('Mermer Kral', '#e8e4dc'),
-                                  sk('Kan Lav', '#200000'), sk('Gece Galaksi', '#05020f'), sk('Kutup Krom', '#6d8ea6')]),
+                snd='awp', skins=[sk('Factory', '#3b4048'), sk('Forest', '#3f5a34', 'noise'), sk('Ice', '#8fd3f4', 'noise'),
+                                  sk('Red Dragon', '#a3121a', 'brick'), sk('Gold', '#d4af37'), sk('Marble King', '#e8e4dc'),
+                                  sk('Blood Lava', '#200000'), sk('Night Galaxy', '#05020f'), sk('Polar Chrome', '#6d8ea6')]),
     'knife': dict(label='Karambit', owned=True, build=build_knife, mag=0, ammo=0,
-                  skins=[sk('Çelik', '#b8c0c8'), sk('Fade', '#c04bd6'), sk('Doppler', '#2aa5ff'), sk('Kaplan Dişi', '#e0a020'),
-                         sk('Crimson Web', '#b01020', 'brick'), sk('Altın', '#d4af37'), sk('Kozmik', '#0a0520'),
-                         sk('Hex Çelik', '#2a2f38'), sk('Mermer', '#202020')]),
+                  skins=[sk('Steel', '#b8c0c8'), sk('Fade', '#c04bd6'), sk('Doppler', '#2aa5ff'), sk('Tiger Tooth', '#e0a020'),
+                         sk('Crimson Web', '#b01020', 'brick'), sk('Gold', '#d4af37'), sk('Cosmic', '#0a0520'),
+                         sk('Hex Steel', '#2a2f38'), sk('Marble', '#202020')]),
     'smg': dict(label='SMG', owned=False, build=build_smg, mag=30, ammo=30, rate=.075, dmg=15, spread=.011, kick=.55, auto=True,
-                snd='smg', skins=[sk('Fabrika', '#4a4f57'), sk('Pembe Pop', '#ff5fa2'), sk('Kamuflaj Çöl', '#c2a878'),
-                                  sk('Mavi Neon', '#00b7ff'), sk('Urban', '#4a4f57'), sk('Dalga Altın', '#d4af37')]),
-    'shotgun': dict(label='Pompalı', owned=False, build=build_shotgun, mag=6, ammo=6, rate=.85, dmg=10, spread=.075, kick=2.0, auto=False,
-                    pellets=8, snd='shotgun', skins=[sk('Fabrika', '#4a4f57'), sk('Meşe', '#7a4a22'), sk('Kırmızı Şerit', '#8a1212'),
-                                                     sk('Hex Gri', '#3a3f48'), sk('Altın Ateş', '#c08a1a')]),
+                snd='smg', skins=[sk('Factory', '#4a4f57'), sk('Pink Pop', '#ff5fa2'), sk('Desert Camo', '#c2a878'),
+                                  sk('Blue Neon', '#00b7ff'), sk('Urban', '#4a4f57'), sk('Wave Gold', '#d4af37')]),
+    'shotgun': dict(label='Shotgun', owned=False, build=build_shotgun, mag=6, ammo=6, rate=.85, dmg=10, spread=.075, kick=2.0, auto=False,
+                    pellets=8, snd='shotgun', skins=[sk('Factory', '#4a4f57'), sk('Oak', '#7a4a22'), sk('Red Stripe', '#8a1212'),
+                                                     sk('Hex Gray', '#3a3f48'), sk('Gold Fire', '#c08a1a')]),
     'deagle': dict(label='Deagle', owned=False, build=build_deagle, mag=7, ammo=7, rate=.45, dmg=38, spread=.006, kick=1.3, auto=False,
-                   snd='deagle', skins=[sk('Fabrika', '#4a4a52'), sk('Siyah Krom', '#202228'), sk('Uzay', '#0b0a24'),
-                                        sk('Magma', '#1a0500'), sk('Altın Kıvılcım', '#d4af37'), sk('Hex Mavi', '#1b3f6b')]),
+                   snd='deagle', skins=[sk('Factory', '#4a4a52'), sk('Black Chrome', '#202228'), sk('Space', '#0b0a24'),
+                                        sk('Magma', '#1a0500'), sk('Gold Spark', '#d4af37'), sk('Hex Blue', '#1b3f6b')]),
 }
 for k, w in W.items():
     w['root'], w['parts'], w['flash'] = w['build'](); w['si'] = 0; w['root'].enabled = False
 
 
-SKIN_STYLE = {'Kırmızı Ağ': ('web', '#c0392b', '#1a0a0a'), 'Mavi Çelik': ('brushed', '#2e86de', '#bfe0ff'),
-              'Altın Kaplama': ('gold', '#b8860b', '#fff3b0'), 'Altın': ('gold', '#b8860b', '#fff3b0'),
-              'Neon Yeşil': ('neon', '#39ff14', '#06200a'), 'Gece Kamuflajı': ('camo', '#2f3b2a', '#10170e'),
-              'Okyanus': ('wave', '#1f6fb2', '#7fdcff'), 'Kan Kırmızısı': ('splatter', '#a3121a', '#2a0305'),
-              'Mor Gece': ('fade', '#4a1c6b', '#0d0518'), 'Orman': ('camo', '#3f5a34', '#1a2815'),
-              'Buz': ('ice', '#8fd3f4', '#ffffff'), 'Kızıl Ejder': ('scales', '#7a0e14', '#ff8a3d'),
+SKIN_STYLE = {'Red Web': ('web', '#c0392b', '#1a0a0a'), 'Blue Steel': ('brushed', '#2e86de', '#bfe0ff'),
+              'Gold Plated': ('gold', '#b8860b', '#fff3b0'), 'Gold': ('gold', '#b8860b', '#fff3b0'),
+              'Neon Green': ('neon', '#39ff14', '#06200a'), 'Night Camo': ('camo', '#2f3b2a', '#10170e'),
+              'Ocean': ('wave', '#1f6fb2', '#7fdcff'), 'Blood Red': ('splatter', '#a3121a', '#2a0305'),
+              'Purple Night': ('fade', '#4a1c6b', '#0d0518'), 'Forest': ('camo', '#3f5a34', '#1a2815'),
+              'Ice': ('ice', '#8fd3f4', '#ffffff'), 'Red Dragon': ('scales', '#7a0e14', '#ff8a3d'),
               'Fade': ('fade', '#c04bd6', '#ffb347'), 'Doppler': ('doppler', '#1b78d8', '#9b30e0'),
-              'Kaplan Dişi': ('tiger', '#e0a020', '#2a1500'), 'Crimson Web': ('web', '#b01020', '#0a0000')}
+              'Tiger Tooth': ('tiger', '#e0a020', '#2a1500'), 'Crimson Web': ('web', '#b01020', '#0a0000')}
 SKIN_STYLE.update({
-    'Hex Dalga': ('hex', '#1d4f8a', '#7fc8ff'), 'Lav Çatlağı': ('lava', '#1a0500', '#ff6a1a'),
-    'Galaksi': ('galaxy', '#0b0a24', '#9b7bff'), 'Karbon': ('carbon', '#15171a', '#3a3f48'),
-    'Krom': ('chrome', '#8a929c', '#f2f6fa'), 'Devre': ('circuit', '#071a12', '#29ff9a'),
-    'Glitch': ('glitch', '#101010', '#ff2a8a'), 'Bakır': ('marble', '#7a3b1e', '#e8a060'),
-    'Mermer Kral': ('marble', '#e8e4dc', '#6b6b78'), 'Kan Lav': ('lava', '#200000', '#ff2a00'),
-    'Gece Galaksi': ('galaxy', '#05020f', '#ff7ae0'), 'Kutup Krom': ('chrome', '#6d8ea6', '#e6f7ff'),
-    'Kozmik': ('galaxy', '#0a0520', '#ffd27a'), 'Hex Çelik': ('hex', '#2a2f38', '#9fb8d6'),
-    'Mermer': ('marble', '#202020', '#e0e0ff'),
-    'Pembe Pop': ('stripes', '#ff5fa2', '#fff0f7'), 'Kamuflaj Çöl': ('camo', '#c2a878', '#6b5a3a'),
-    'Mavi Neon': ('neon', '#00b7ff', '#06121f'), 'Urban': ('camo', '#4a4f57', '#2b2e33'),
-    'Dalga Altın': ('wave', '#d4af37', '#fff3b0'),
-    'Meşe': ('stripes', '#7a4a22', '#3a2010'), 'Kırmızı Şerit': ('stripes', '#8a1212', '#ffd9b0'),
-    'Hex Gri': ('hex', '#3a3f48', '#9aa6b5'), 'Altın Ateş': ('gold', '#c08a1a', '#ffe7a0'),
-    'Siyah Krom': ('chrome', '#202228', '#8a929c'), 'Uzay': ('galaxy', '#0b0a24', '#9b7bff'),
-    'Magma': ('lava', '#1a0500', '#ff8a3a'), 'Altın Kıvılcım': ('gold', '#d4af37', '#fff3b0'),
-    'Hex Mavi': ('hex', '#1b3f6b', '#6aa8ff'),
+    'Hex Wave': ('hex', '#1d4f8a', '#7fc8ff'), 'Lava Crack': ('lava', '#1a0500', '#ff6a1a'),
+    'Galaxy': ('galaxy', '#0b0a24', '#9b7bff'), 'Carbon': ('carbon', '#15171a', '#3a3f48'),
+    'Chrome': ('chrome', '#8a929c', '#f2f6fa'), 'Circuit': ('circuit', '#071a12', '#29ff9a'),
+    'Glitch': ('glitch', '#101010', '#ff2a8a'), 'Copper': ('marble', '#7a3b1e', '#e8a060'),
+    'Marble King': ('marble', '#e8e4dc', '#6b6b78'), 'Blood Lava': ('lava', '#200000', '#ff2a00'),
+    'Night Galaxy': ('galaxy', '#05020f', '#ff7ae0'), 'Polar Chrome': ('chrome', '#6d8ea6', '#e6f7ff'),
+    'Cosmic': ('galaxy', '#0a0520', '#ffd27a'), 'Hex Steel': ('hex', '#2a2f38', '#9fb8d6'),
+    'Marble': ('marble', '#202020', '#e0e0ff'),
+    'Pink Pop': ('stripes', '#ff5fa2', '#fff0f7'), 'Desert Camo': ('camo', '#c2a878', '#6b5a3a'),
+    'Blue Neon': ('neon', '#00b7ff', '#06121f'), 'Urban': ('camo', '#4a4f57', '#2b2e33'),
+    'Wave Gold': ('wave', '#d4af37', '#fff3b0'),
+    'Oak': ('stripes', '#7a4a22', '#3a2010'), 'Red Stripe': ('stripes', '#8a1212', '#ffd9b0'),
+    'Hex Gray': ('hex', '#3a3f48', '#9aa6b5'), 'Gold Fire': ('gold', '#c08a1a', '#ffe7a0'),
+    'Black Chrome': ('chrome', '#202228', '#8a929c'), 'Space': ('galaxy', '#0b0a24', '#9b7bff'),
+    'Magma': ('lava', '#1a0500', '#ff8a3a'), 'Gold Spark': ('gold', '#d4af37', '#fff3b0'),
+    'Hex Blue': ('hex', '#1b3f6b', '#6aa8ff'),
 })
 _tex_cache = {}
 
@@ -696,7 +696,7 @@ def skin_img(pat, base, acc):
                 nx, ny = x + rng.choice([-16, 16, 0, 0]), y + rng.choice([-16, 16, 0, 0])
                 d.line((x, y, nx, ny), fill=A, width=2); x, y = nx, ny
             d.ellipse((x - 4, y - 4, x + 4, y + 4), fill=A)
-    # hafif gren: metal ve doku yüzeyine ince bir parlaklık dokusu
+    # light grain: subtle sheen texture on metal and surface
     n = Image.effect_noise((S, S), 60).point(lambda v: max(0, min(255, int(240 + (v - 128) * .2))))
     im = ImageChops.multiply(im, Image.merge('RGB', (n, n, n)))
     return im
@@ -710,7 +710,7 @@ def skin_tex(pat, base, acc):
 
 def apply_skin(k):
     w = W[k]; s = w['skins'][w['si']]; st = SKIN_STYLE.get(s['name'])
-    if not st:  # fabrika/çelik: fırçalanmış metal
+    if not st:  # factory/steel: brushed metal
         h = s['hex'].lstrip('#'); rgb = [min(255, int(h[i:i + 2], 16) + 70) for i in (0, 2, 4)]
         st = ('brushed', s['hex'], '#%02x%02x%02x' % tuple(rgb))
     for e in w['parts']:
@@ -730,7 +730,7 @@ def start_anim(name, dur, cb=None, cb_t=0, side=1):
 def select(k):
     global cur
     if k == cur: return
-    if not W[k]['owned']: flash_msg('Sahip değilsin - B: mağaza', .8); return
+    if not W[k]['owned']: flash_msg('You don't own this - B: shop', .8); return
     set_scope(False); state['reloading'] = False; state['kspin'] = False; W[cur]['root'].enabled = False; cur = k; W[cur]['root'].enabled = True
     start_anim('draw', .45); play('draw', .5)
 
@@ -741,7 +741,7 @@ W[cur]['root'].enabled = True
 kn_spin = Vec3(0, 0, 0); kn_off = Vec3(0, 0, 0)
 
 
-def _kf(t, keys):  # anahtar kareler arasında yumuşak (smoothstep) enterpolasyon
+def _kf(t, keys):  # smooth (smoothstep) interpolation between keyframes
     for (t0, a), (t1, b) in zip(keys, keys[1:]):
         if t <= t1:
             u = (t - t0) / (t1 - t0); e = u * u * (3 - 2 * u)
@@ -749,9 +749,9 @@ def _kf(t, keys):  # anahtar kareler arasında yumuşak (smoothstep) enterpolasy
     return list(keys[-1][1])
 
 
-# sol tık: bilekten hızlı çapraz kesik, anında geri dönüş (dx, dy, dz, rx, rz)
+# left click: fast diagonal slash from wrist, instant return (dx, dy, dz, rx, rz)
 SLASH_K = [(0, (0, 0, 0, 0, 0)), (.1, (-.1, .02, .05, -10, 30)), (.19, (.14, -.05, .08, -15, -55)), (.32, (0, 0, 0, 0, 0))]
-# sağ tık: geri çekil-hazırla, öne sert saplama, toparlan (dz, dy, rx)
+# right click: pull back-ready, hard forward stab, recover (dz, dy, rx)
 STAB_K = [(0, (0, 0, 0)), (.28, (-.1, .07, 25)), (.5, (.36, -.04, -30)), (.66, (.36, -.04, -30)), (.9, (0, 0, 0))]
 
 
@@ -766,16 +766,16 @@ def pose():
         elif n == 'slash':
             sd = anim['side']; dx, dy, dz, rx, rz = _kf(anim['t'], SLASH_K)
             p.x += sd * dx; p.y += dy; p.z += dz; r.x += rx; r.z += sd * rz
-        elif n == 'bolt': p.z -= .1 * s; p.y -= .02 * s; r.z += 40 * s  # sürgü: geri çekilip öne itilir (süre = atış bekleme süresi)
-        elif n == 'stab': dz, dy, dr = _kf(anim['t'], STAB_K); p.z += dz; p.y += dy; r.x += dr  # hazırlık → saplama → toparlanma
+        elif n == 'bolt': p.z -= .1 * s; p.y -= .02 * s; r.z += 40 * s  # bolt: pulled back then pushed forward (duration = fire cooldown)
+        elif n == 'stab': dz, dy, dr = _kf(anim['t'], STAB_K); p.z += dz; p.y += dy; r.x += dr  # ready → stab → recover
         elif n == 'inspect' and cur == 'knife': p.x -= .05 * s; r.y += 30 * s
         elif n == 'inspect': p.x -= .12 * s; p.y += .06 * s; p.z -= .05 * s; r.y += -55 * s; r.z += 30 * s; r.x += 18 * s
     return p, r
 
 
 # ================================================================ HUD
-CROSS_STYLES = [('Artı', 'lines'), ('Nokta', 'dot'), ('Artı + Nokta', 'both'), ('Kapalı', 'none')]
-CROSS_COLORS = [('Beyaz', color.white), ('Yeşil', color.lime), ('Mavi', color.cyan), ('Kırmızı', color.red), ('Sarı', color.yellow)]
+CROSS_STYLES = [('Cross', 'lines'), ('Dot', 'dot'), ('Cross + Dot', 'both'), ('Off', 'none')]
+CROSS_COLORS = [('White', color.white), ('Green', color.lime), ('Blue', color.cyan), ('Red', color.red), ('Yellow', color.yellow)]
 crosshair_dot = Entity(parent=camera.ui, model='quad', scale=.0014, color=color.white, z=-.01)
 crosshair = [Entity(parent=camera.ui, model='quad', scale=sc, position=ps, color=color.white)
              for sc, ps in (((.012, .002), (-.012, 0)), ((.012, .002), (.012, 0)), ((.002, .012), (0, .012)), ((.002, .012), (0, -.012)))]
@@ -784,8 +784,8 @@ msg = Text(text='', origin=(0, 0), scale=2.2, color=color.red, y=.15)
 hitm = Text(text='X', origin=(0, 0), scale=1.6, color=color.white, enabled=False)
 hurt = Entity(parent=camera.ui, model='quad', scale=(2, 1), color=color.red); hurt.alpha = 0
 
-# ---- RADAR (sağ üst köşe, taktik mini harita) ----
-RADAR_POS, RADAR_R, RADAR_RANGE = Vec2(.72, .4), .11, 45  # ekran konumu, yarıçap, metre cinsinden menzil
+# ---- RADAR (top-right corner, tactical mini-map) ----
+RADAR_POS, RADAR_R, RADAR_RANGE = Vec2(.72, .4), .11, 45  # screen pos, radius, range in metres
 radar_bg = Entity(parent=camera.ui, model='circle', scale=RADAR_R * 2, position=RADAR_POS, color=color.black, z=.01); radar_bg.alpha = .55
 radar_player = Entity(parent=camera.ui, model='quad', scale=.012, position=RADAR_POS, color=color.cyan, z=-.01)
 RADAR_MAX_DOTS = 30
@@ -805,20 +805,20 @@ def update_radar():
         b = bots[i]; rel = Vec3(b.x - player.x, 0, b.z - player.z); dist = rel.length()
         if dist > RADAR_RANGE or not (b.sees or dist < 14):
             d.enabled = False; continue
-        # oyuncunun baktığı yöne göre döndür (kuzey = ileri)
+        # rotate relative to player's facing direction (north = forward)
         rx = rel.x * math.cos(yaw) - rel.z * math.sin(yaw); rz = rel.x * math.sin(yaw) + rel.z * math.cos(yaw)
         d.position = RADAR_POS + Vec2(rx, rz) * (RADAR_R / RADAR_RANGE); d.color = color.orange if b.state == 'combat' else color.red
         d.enabled = True
 
 
-def set_text(t, s):  # Text.text her atamada geometriyi yeniden üretir; değişmediyse atama yapma
+def set_text(t, s):  # Text.text rebuilds geometry on every assignment; skip if unchanged
     if getattr(t, '_cc_last', None) != s: t._cc_last = s; t.text = s
 
 
 from PIL import Image, ImageDraw
 
 
-def _scope_texture():  # sadece iki yanda parlayan turuncu yaylar (blursuz, kenara taşmaz)
+def _scope_texture():  # glowing orange arcs on both sides only (no blur, doesn't overflow edges)
     S = 1024; cx = cy = S // 2; R = S * .33; T = S * .02; tm = 58
 
     def crescent(scale, col):
@@ -843,7 +843,7 @@ scope_img = Entity(parent=camera.ui, model='quad', texture=_scope_texture(), sca
 scope_dot = Entity(parent=camera.ui, model='quad', color=color.red, scale=.006, z=-.7, enabled=False)
 
 
-def _awp_square():  # klasik keskin nişancı dürbünü: ince artı, kalın dış çizgiler, mil noktaları
+def _awp_square():  # classic sniper scope: thin crosshair, thick outer lines, mil dots
     S = 1024; c = S // 2; R = S // 2 - 6; k = (0, 0, 0, 255)
     im = Image.new('RGBA', (S, S), k); d = ImageDraw.Draw(im); d.ellipse((c - R, c - R, c + R, c + R), fill=(0, 0, 0, 0))
     d.ellipse((c - R, c - R, c + R, c + R), outline=k, width=6); n = int(.3 * R)
@@ -856,7 +856,7 @@ def _awp_square():  # klasik keskin nişancı dürbünü: ince artı, kalın dı
     return im
 
 
-def _awp_texture(aspect):  # tam ekran uyumlu: ekran oranında siyah zemin, ortada dürbün dairesi
+def _awp_texture(aspect):  # fullscreen-compatible: black background at screen aspect, scope circle in center
     sq = _awp_square(); S = sq.height; W_ = int(S * aspect)
     im = Image.new('RGBA', (W_, S), (0, 0, 0, 255)); im.paste(sq, ((W_ - S) // 2, 0))
     return Texture(im)
@@ -870,7 +870,7 @@ def set_scope(v): state['scoped'] = int(v)
 
 
 def cycle_scope():
-    if cur not in ('rifle', 'pistol', 'awp', 'smg'): return   # shotgun ve deagle'da dürbün yok
+    if cur not in ('rifle', 'pistol', 'awp', 'smg'): return   # no scope on shotgun or deagle
     set_scope((state['scoped'] + 1) % (3 if cur == 'awp' else 2))
 
 
@@ -883,8 +883,8 @@ def hit_marker(head=False):
     invoke(setattr, hitm, 'enabled', False, delay=.12); play('tick', .5)
 
 
-# ================================================================ VURUŞ SİSTEMİ
-BOT_S = 1.25  # düşman boy çarpanı
+# ================================================================ HIT SYSTEM
+BOT_S = 1.25  # enemy height multiplier
 HIT = [(Vec3(0, 1.77, 0), .23, 6), (Vec3(0, 1.3, 0), .27, 1), (Vec3(0, .95, 0), .26, 1),
        (Vec3(0, .6, 0), .21, .75), (Vec3(0, .25, 0), .2, .7)]
 
@@ -892,11 +892,11 @@ HIT = [(Vec3(0, 1.77, 0), .23, 6), (Vec3(0, 1.3, 0), .27, 1), (Vec3(0, .95, 0), 
 HIT = [(o * BOT_S, r * BOT_S, m) for o, r, m in HIT]
 
 
-WALL_DMG = .45  # duvar arkasından gelen mermi hasarının çarpanı (wallbang)
+WALL_DMG = .45  # damage multiplier for bullets penetrating walls (wallbang)
 
 
 def trace(o, d, maxd):
-    """En yakın isabet + duvar. pen=True: isabet duvarın arkasında (wallbang, azaltılmış hasar)."""
+    """Nearest hit + wall. pen=True: hit is behind a wall (wallbang, reduced damage)."""
     wall = raycast(o, d, distance=maxd, ignore=[player]); wt = wall.distance if wall.hit else maxd
     best = None
     for b in bots:
@@ -930,11 +930,11 @@ def decal(hit):
 
 def hurt_player(n):
     state['wave_dmg'] += n; state['streak'] = 0
-    if state['armor'] > 0:  # zırh hasarın yarısını emer
+    if state['armor'] > 0:  # armor absorbs half the damage
         a = min(state['armor'], n * .5); state['armor'] -= a; n -= a
     state['hp'] -= int(round(n)); hurt.alpha = .35; play('hurt', .5)
     if state['hp'] <= 0 and not state['dead']:
-        state['dead'] = True; set_scope(False); save_prof(); msg.text = 'ÖLDÜN - R: yeniden, Esc: menü'
+        state['dead'] = True; set_scope(False); save_prof(); msg.text = 'YOU DIED - R: restart, Esc: menu'
 
 
 def fire_gun():
@@ -944,17 +944,17 @@ def fire_gun():
     w['ammo'] -= 1; state['cool'] = w['rate']; state['kick'] = min(.3, w['kick'] * .12)
     play(w['snd'], .6); make_noise(player.position, 70)
     w['flash'].enabled = True; invoke(setattr, w['flash'], 'enabled', False, delay=.045)
-    aim = (camera.forward, camera.right, camera.up); was_scoped = state['scoped']  # yönü geri tepmeden ÖNCE al
+    aim = (camera.forward, camera.right, camera.up); was_scoped = state['scoped']  # get direction BEFORE recoil
     player.camera_pivot.rotation_x -= w['kick']; state['recoil'] += w['kick']; player.rotation_y += random.uniform(-.06, .06)
     mv = any(held_keys[k] for k in 'wasd'); hs = player.hspeed(); s = (w['spread'] + min(.03, .0045 * hs) - (.003 if state['crouch'] else 0)) * (.25 if state['scoped'] else 1)
-    if cur == 'awp':  # dürbünsüz çok sapar, dürbünle nokta atışı; her atışta sürgü
+    if cur == 'awp':  # very inaccurate unscoped, pinpoint when scoped; bolt after every shot
         s = min(.05, .007 * hs) if state['scoped'] else .07 + min(.04, .006 * hs)
-        set_scope(0); start_anim('bolt', w['rate'])  # sürgü animasyonu bekleme süresi kadar sürer
-    if cur == 'shotgun': start_anim('bolt', w['rate'] * .8)   # pompa geri çekilip itilir
-    for _ in range(w.get('pellets', 1)):   # saçmalı silahta her parça ayrı ışın
+        set_scope(0); start_anim('bolt', w['rate'])  # bolt animation lasts for the fire cooldown duration
+    if cur == 'shotgun': start_anim('bolt', w['rate'] * .8)   # pump pulled back and pushed forward
+    for _ in range(w.get('pellets', 1)):   # each pellet is its own raycast for shotgun
         d = (aim[0] + aim[1] * random.uniform(-s, s) + aim[2] * random.uniform(-s, s)).normalized()
         best, wall, pen = trace(camera.world_position, d, 200)
-        if wall.hit and (not best or pen): decal(wall)                   # duvardaki iz (wallbang'de de görünür)
+        if wall.hit and (not best or pen): decal(wall)                   # bullet decal on wall (also visible on wallbang)
         if best:
             b, t, m = best; blood(camera.world_position + d * t); hit_marker(m >= 3)
             if m >= 3: flash_msg('HEADSHOT', .4)
@@ -970,7 +970,7 @@ def knife_hit(dmg, rng):
     if v.length() > .01: v = v.normalized()
     f = Vec3(math.sin(math.radians(b.rotation_y)), 0, math.cos(math.radians(b.rotation_y)))
     back = f.dot(v) > .3
-    if back: dmg = 100; flash_msg('ARKADAN!', .5)
+    if back: dmg = 100; flash_msg('BACKSTAB!', .5)
     state['ctx'] = dict(weapon='knife', back=back, dist=best[1], quiet=state['quiet'])
     play('knife_hit', .9); blood(b.position + Vec3(0, 1.3 * BOT_S, 0)); hit_marker(); b.take(dmg)
 
@@ -1002,7 +1002,7 @@ def start_reload():
     set_scope(False); state['reloading'] = True; play('reload', .8); start_anim('reload', 1.6, finish_reload, 1.5)
 
 
-# ================================================================ BOTLAR (beyinli)
+# ================================================================ BOTS (AI)
 SKIN_TONE, HELM, VEST, PANTS, BOOT = (color.hex(c) for c in ('#d9a577', '#222a20', '#25272b', '#3a3329', '#17130f'))
 
 
@@ -1022,16 +1022,16 @@ class Bot(Entity):
         self.shoot_t, self.react, self.burst, self.last_known = 0.0, 0.0, 0, None
         self.search_t, self.strafe, self.strafe_t = 0.0, random.choice([-1, 1]), 1.0
         self.think, self.sees, self.repath = random.random() * .2, False, (len(bots) % 10) * .1
-        # her düşman kendi kıyafetiyle: gömlek, pantolon, kask/bere, yelek, ten, bot rengi rastgele
+        # each enemy has unique outfit: shirt, pants, helmet/beanie, vest, skin tone, boot color randomized
         U = color.hex(random.choice(SHIRTS)); PT = color.hex(random.choice(PANT_C)); HL = color.hex(random.choice(HELM_C))
         VS = color.hex(random.choice(VEST_C)); ST = color.hex(random.choice(SKIN_C)); BT = color.hex(random.choice(BOOT_C))
         B = lambda pos, sc, col, par=None: Entity(parent=par or self, model='cube', position=pos, scale=sc, color=col)
         B((0, 1.2, 0), (.46, .62, .26), U)
-        if random.random() < .7: B((0, 1.28, .02), (.5, .4, .3), VS)              # yelek bazılarında var
-        if random.random() < .4: B((0, 1.2, -.22), (.36, .5, .14), DARK)          # sırt çantası
+        if random.random() < .7: B((0, 1.28, .02), (.5, .4, .3), VS)              # some enemies have a vest
+        if random.random() < .4: B((0, 1.2, -.22), (.36, .5, .14), DARK)          # backpack
         B((0, 1.72, 0), (.22, .25, .22), ST)
-        if random.random() < .6: B((0, 1.86, 0), (.27, .12, .27), HL)             # kask
-        else: B((0, 1.85, 0), (.25, .14, .25), HL)                                # bere
+        if random.random() < .6: B((0, 1.86, 0), (.27, .12, .27), HL)             # helmet
+        else: B((0, 1.85, 0), (.25, .14, .25), HL)                                # beanie
         self.legs, self.arms = [], []
         for sx in (-.12, .12):
             piv = Entity(parent=self, position=(sx, .88, 0)); B((0, -.44, 0), (.19, .88, .22), PT, piv)
@@ -1040,7 +1040,7 @@ class Bot(Entity):
             piv = Entity(parent=self, position=(sx, 1.45, 0)); B((0, -.3, 0), (.13, .6, .14), U, piv); self.arms.append(piv)
         B((.2, 1.2, .4), (.06, .1, .62), DARK)
         self.flash = B((.2, 1.22, .8), (.12, .12, .12), color.yellow); self.flash.enabled = False
-        # performans: gövde tek mesh (animasyonlu pivotlara ve muzzle flash'a dokunulmaz)
+        # performance: body combined into single mesh (animated pivots and muzzle flash excluded)
         pivots = self.legs + self.arms
         self.combine(ignore=[self.flash] + pivots + [c for p in pivots for c in p.children])
         for p in pivots: p.combine()
@@ -1080,7 +1080,7 @@ class Bot(Entity):
         self.flash.enabled = True; invoke(setattr, self.flash, 'enabled', False, delay=.05)
         d = (player.position - self.position).length(); play('bot_shot', (1 - d / 70) * .8)
         p = max(.1, min(.65, .8 - d / 55)) * (.75 if state['crouch'] else 1) * (.85 if any(held_keys[k] for k in 'wasd') else 1)
-        p *= DIFFS[prof['diff']][2]  # zorluk: isabet oranı
+        p *= DIFFS[prof['diff']][2]  # difficulty: accuracy multiplier
         if random.random() < p: hurt_player(random.randint(6, 11))
 
     def take(self, dmg):
@@ -1092,7 +1092,7 @@ class Bot(Entity):
     def die(self):
         self.dead = True; state['kills'] += 1; state['money'] += 300; self.flash.enabled = False; event('kill', state.pop('ctx', None) or {})
         state['streak'] += 1; state['best_streak'] = max(state['best_streak'], state['streak'])
-        bonus = {3: (50, 'ÇİFTE VURUŞ!'), 5: (150, 'ÇILGIN SERİ!'), 8: (300, 'VAHŞİ!'), 10: (500, 'DURDURULAMAZ!'),
+        bonus = {3: (50, 'DOUBLE KILL!'), 5: (150, 'RAMPAGE!'), 8: (300, 'UNSTOPPABLE!'), 10: (500, 'GODLIKE!'),
                  15: (900, 'TANRI MODU!')}.get(state['streak'])
         if bonus:
             state['money'] += bonus[0]; flash_msg(f"{bonus[1]} +${bonus[0]}", 1.4); play('draw', .6)
@@ -1112,7 +1112,7 @@ class Bot(Entity):
             if self.sees:
                 if self.state != 'combat':
                     self.state, self.react, self.path = 'combat', random.uniform(.12, .25), []
-                    for o in bots:  # görünce yakındaki herkes haberdar olur
+                    for o in bots:  # on spotting, alert nearby bots
                         if o is not self and not o.dead and o.state in ('patrol', 'search') and (o.position - self.position).length() < 45: o.hear(player.position)
                 self.last_known = Vec3(player.x, 0, player.z)
             elif self.state == 'combat':
@@ -1155,7 +1155,7 @@ class Bot(Entity):
 
 
 def spawn_wave(n):
-    n = min(MAX_BOTS, max(1, round(n * DIFFS[prof['diff']][1])))  # zorluğa göre düşman sayısı (düşük donanımda sınırlı)
+    n = min(MAX_BOTS, max(1, round(n * DIFFS[prof['diff']][1])))  # enemy count scaled to difficulty (capped on low-end hardware)
     for _ in range(n):
         for _ in range(30):
             i, j = random_node(); p = c2w(i, j)
@@ -1166,7 +1166,7 @@ def spawn_wave(n):
 def next_wave():
     if state['dead'] or state['menu']: return
     state['wave'] += 1; state['wave_dmg'] = 0; event('wave', {'n': state['wave']}); state['hp'] = min(100, state['hp'] + 25); state['money'] += 500
-    flash_msg(f"Dalga {state['wave']}", 1.5); spawn_wave(min(30, 5 + 3 * state['wave']))
+    flash_msg(f"Wave {state['wave']}", 1.5); spawn_wave(min(30, 5 + 3 * state['wave']))
 
 
 def restart():
@@ -1179,29 +1179,29 @@ def restart():
     player.position = (0, 2, -72); player.cv = Vec3(0, 0, 0); msg.text = ''; state['earn'] = 0; state['wave_dmg'] = 0; state['ctx'] = {}; player.camera_pivot.rotation_z = 0; spawn_wave(9)
 
 
-# ================================================================ GİRİŞ & DÖNGÜ
-SHOP_ITEMS = [('rifle', 'Tüfek', 2700), ('awp', 'AWP', 4750), ('smg', 'SMG', 1250), ('shotgun', 'Pompalı', 1500),
-              ('deagle', 'Deagle', 900), ('armor', 'Zırh', 650), ('medkit', 'Sağlık +50', 350), ('ammo', 'Mermi doldur', 0)]
+# ================================================================ INPUT & LOOP
+SHOP_ITEMS = [('rifle', 'Rifle', 2700), ('awp', 'AWP', 4750), ('smg', 'SMG', 1250), ('shotgun', 'Shotgun', 1500),
+              ('deagle', 'Deagle', 900), ('armor', 'Armor', 650), ('medkit', 'Health +50', 350), ('ammo', 'Refill ammo', 0)]
 shop_ui = Entity(parent=camera.ui, z=-.3, enabled=False)
 panel = Entity(parent=shop_ui, model='quad', scale=(.8, .78), color=color.black); panel.alpha = .88
-Text('MAĞAZA', parent=shop_ui, origin=(0, 0), position=(0, .32), scale=2, color=color.white)
+Text('SHOP', parent=shop_ui, origin=(0, 0), position=(0, .32), scale=2, color=color.white)
 money_txt = Text('', parent=shop_ui, origin=(0, 0), position=(0, .255), scale=1.4, color=color.lime)
-Text('B veya Esc: kapat', parent=shop_ui, origin=(0, 0), position=(0, -.35), scale=1, color=color.gray)
+Text('B or Esc: close', parent=shop_ui, origin=(0, 0), position=(0, -.35), scale=1, color=color.gray)
 shop_btns = {}
 
 
 def refresh_shop():
-    money_txt.text = f"Para: ${state['money']}"
+    money_txt.text = f"Money: ${state['money']}"
     for key, label, price in SHOP_ITEMS:
         owned = key in W and W[key]['owned']; b = shop_btns[key]
-        b.text = f"{label}  " + ('(ücretsiz)' if price == 0 else f'${price}') + ('  [SAHİPSİN]' if owned else '')
+        b.text = f"{label}  " + ('(free)' if price == 0 else f'${price}') + ('  [OWNED]' if owned else '')
         b.color = color.green if (not owned and state['money'] >= price) else color.dark_gray
 
 
 def buy(key):
     price = {k: p for k, _, p in SHOP_ITEMS}[key]
     if key in W and W[key]['owned']: return
-    if state['money'] < price: flash_msg('Yetersiz para', .8); return
+    if state['money'] < price: flash_msg('Not enough money', .8); return
     state['money'] -= price
     if key in W: W[key]['owned'] = True; W[key]['ammo'] = W[key]['mag']; toggle_shop(False); select(key); return
     if key == 'armor': state['armor'] = 100.0
@@ -1224,43 +1224,43 @@ def toggle_shop(v):
 ORDER = ['rifle', 'awp', 'pistol', 'knife', 'smg', 'shotgun', 'deagle']
 KEYS = {'1': 'rifle', '2': 'pistol', '3': 'knife', '4': 'awp', '5': 'smg', '6': 'shotgun', '7': 'deagle'}
 
-# ================================================================ ENVANTER (I tuşu)
+# ================================================================ INVENTORY (I key)
 inv_ui = Entity(parent=camera.ui, z=-.35, enabled=False)
 inv_bg = Entity(parent=inv_ui, model='quad', scale=(.9, .8), color=color.black); inv_bg.alpha = .9
-Text('ENVANTER', parent=inv_ui, origin=(0, 0), position=(0, .36), scale=2, color=color.white)
+Text('INVENTORY', parent=inv_ui, origin=(0, 0), position=(0, .36), scale=2, color=color.white)
 inv_stats = Text('', parent=inv_ui, origin=(0, 0), position=(0, .27), scale=1.1, color=color.lime)
 SLOT_OF = {v: k for k, v in KEYS.items()}
 inv_rows = {k: Text('', parent=inv_ui, origin=(-.5, 0), position=(-.42, .15 - i * .068), scale=1.05, color=color.white)
             for i, k in enumerate(ORDER)}
 inv_detail = Text('', parent=inv_ui, origin=(-.5, 1), position=(.0, .2), scale=1.0, color=color.white)
 inv_cross = Text('', parent=inv_ui, origin=(-.5, 0), position=(-.42, -.33), scale=1.05, color=color.azure)
-Text('1-4: silah seç   C: nişan şekli   V: nişan rengi   I veya Esc: kapat', parent=inv_ui, origin=(0, 0),
+Text('1-4: select weapon   C: crosshair style   V: crosshair color   I or Esc: close', parent=inv_ui, origin=(0, 0),
      position=(0, -.4), scale=.9, color=color.gray)
 
 
 def weapon_stats(k):
     w = W[k]
     if k == 'knife':
-        return f"Hasar: kesik 35 · saplama 60 (arkadan 100)\nMenzil: yakın (2.4 - 2.6 m)\nHız: koşu x{KNIFE_RUN:.2f}"
+        return f"Damage: slash 35 · stab 60 (backstab 100)\nRange: close (2.4 - 2.6 m)\nSpeed: run x{KNIFE_RUN:.2f}"
     per_sec = 1 / w['rate']
     acc = max(0, 100 - w['spread'] * 1000)
-    return (f"Hasar: {w['dmg']} (kafa x6)\nAtış hızı: {per_sec:.1f} / sn   {'otomatik' if w['auto'] else 'tek atış'}\n"
-            f"Şarjör: {w['mag']} mermi\nİsabet (duruyken): %{acc:.0f}   Geri tepme: {w['kick']:.1f}\n"
-            f"Duvar arkası hasarı: %{int(WALL_DMG * 100)}" + (f"\nSaçma: {w['pellets']} parça (her biri {w['dmg']} hasar)" if w.get('pellets') else ''))
+    return (f"Damage: {w['dmg']} (headshot x6)\nFire rate: {per_sec:.1f} / sec   {'automatic' if w['auto'] else 'semi-auto'}\n"
+            f"Magazine: {w['mag']} rounds\nAccuracy (standing): {acc:.0f}%   Recoil: {w['kick']:.1f}\n"
+            f"Wallbang damage: {int(WALL_DMG * 100)}%" + (f"\nPellets: {w['pellets']} (each deals {w['dmg']} damage)" if w.get('pellets') else ''))
 
 
 def refresh_inv():
-    inv_stats.text = f"HP {state['hp']}   Zırh {int(state['armor'])}   ${state['money']}   Kredi {prof['credits']}"
+    inv_stats.text = f"HP {state['hp']}   Armor {int(state['armor'])}   ${state['money']}   Credits {prof['credits']}"
     for k in ORDER:
         w = W[k]; mark = '>' if k == cur else ' '
-        own = 'SAHİP' if w['owned'] else 'YOK'
+        own = 'OWNED' if w['owned'] else 'NONE'
         ammo = '' if k == 'knife' else f"  {w['ammo']}/{w['mag']}"
         inv_rows[k].text = f"{mark} [{SLOT_OF[k]}] {w['label']:<8} {own:<5}{ammo}"
         inv_rows[k].color = color.lime if k == cur else (color.white if w['owned'] else color.gray)
     w = W[cur]
     inv_detail.text = (f"{w['label']}  ·  Skin: {w['skins'][w['si']]['name']}\n\n{WDESC[cur]}\n\n{weapon_stats(cur)}")
     cfg = prof.get('cross', [0, 0])
-    inv_cross.text = f"Nişan: {CROSS_STYLES[cfg[0]][0]}  ·  Renk: {CROSS_COLORS[cfg[1]][0]}"
+    inv_cross.text = f"Crosshair: {CROSS_STYLES[cfg[0]][0]}  ·  Color: {CROSS_COLORS[cfg[1]][0]}"
 
 
 def cycle_cross(idx):
@@ -1304,7 +1304,7 @@ def input(key):
     elif key == 'e':
         own = prof['owned'][cur]; j = own.index(W[cur]['si']) if W[cur]['si'] in own else 0
         W[cur]['si'] = own[(j + 1) % len(own)]; prof['equip'][cur] = W[cur]['si']; apply_skin(cur)
-    elif key == 'y' and cur == 'knife': state['kspin'] = not state['kspin']  # bıçak fırıldak dönüşü aç/kapa
+    elif key == 'y' and cur == 'knife': state['kspin'] = not state['kspin']  # toggle knife spinner
     elif key == 'f' and not anim['name'] and not state['reloading']: start_anim('inspect', 2.2); play('swing' if cur == 'knife' else 'draw', .4)
     elif key == 'left mouse down':
         state['kspin'] = False
@@ -1335,32 +1335,32 @@ def update():
     player.speed = 0 if dead else (2.6 if ctrl else (3.6 if shift else 7)) * ((.6 if cur == 'awp' else .85) if state['scoped'] else 1) * (KNIFE_RUN if cur == 'knife' and not state['scoped'] else 1)
     zl = {'rifle': [95, 55], 'pistol': [95, 78], 'awp': [95, 40, 15], 'knife': [95], 'smg': [95, 60]}.get(cur, [95]); tf = zl[min(state['scoped'], len(zl) - 1)]
     camera.fov += (tf - camera.fov) * min(1, dt * 14); k = camera.fov / 95; player.mouse_sensitivity = Vec2(0, 0) if dead else Vec2(40 * k, 40 * k)
-    if abs(window.aspect_ratio - awp_img.scale_x) > .01:  # tam ekrana geçince dürbün zeminini yeniden hizala
+    if abs(window.aspect_ratio - awp_img.scale_x) > .01:  # re-align scope background on fullscreen change
         awp_img.texture = _awp_texture(window.aspect_ratio); awp_img.scale = (window.aspect_ratio, 1)
     awp_ov = state['scoped'] > 0 and not dead and cur == 'awp' and camera.fov < 55
     rifle_ov = state['scoped'] > 0 and not dead and cur == 'rifle' and camera.fov < 66
-    smg_ov = state['scoped'] > 0 and not dead and cur == 'smg' and camera.fov < 75      # SMG: kırmızı nokta
+    smg_ov = state['scoped'] > 0 and not dead and cur == 'smg' and camera.fov < 75      # SMG: red dot sight
     ov = awp_ov or rifle_ov or smg_ov
     scope_img.enabled = rifle_ov; scope_dot.enabled = rifle_ov or smg_ov; awp_img.enabled = awp_dot.enabled = awp_ov
-    vm.enabled = not awp_ov and not dead  # tüfekte silah dürbünün altında görünür kalır
+    vm.enabled = not awp_ov and not dead  # on rifle the weapon stays visible under the scope
     cfg = prof.get('cross', [0, 0]); ck = CROSS_STYLES[cfg[0]][1]; cc_col = CROSS_COLORS[cfg[1]][1]
     for c in crosshair: c.enabled = (not ov) and ck in ('lines', 'both'); c.color = cc_col
     crosshair_dot.enabled = (not ov) and ck in ('dot', 'both'); crosshair_dot.color = cc_col
     player.camera_pivot.y += ((.4 if dead else (1.1 if ctrl else 2.0)) - player.camera_pivot.y) * min(1, dt * 12)
     player.camera_pivot.rotation_z += ((60 if dead else 0) - player.camera_pivot.rotation_z) * min(1, dt * 4)
-    # Ayak sesi: sadece yerdeyken, gerçekten yürürken (hız > eşik) ve belli bir mesafe kat edildikçe çalar
+    # Footstep: only when grounded, actually moving (speed > threshold), and after covering a certain distance
     hs_now = player.hspeed() if hasattr(player, 'hspeed') else 0
     walking = mv and hs_now > 1.5 and not state['quiet'] and getattr(player, 'grounded', True) and not state['dead']
     if walking:
-        if not state.get('step_on'):          # yürümeye başlayınca ilk adım hemen çalar
+        if not state.get('step_on'):          # first step plays immediately when walking starts
             state['step_on'] = True; state['step_d'] = 1.9
         state['step_d'] = state.get('step_d', 0) + hs_now * dt
-        if state['step_d'] >= 1.9:            # ~1.9 m'de bir adım
+        if state['step_d'] >= 1.9:            # one step every ~1.9 m
             state['step_d'] = 0; play('step', .35 * min(1, hs_now / 7)); make_noise(player.position, 24)
-    elif state.get('step_on'):                # yürüme bitince devam eden tüm ayak sesleri hemen kesilir
+    elif state.get('step_on'):                # all footstep sounds stop immediately when walking ends
         state['step_on'] = False; state['step_d'] = 0
         for snd in SFX['step'][:-1]: snd.stop()
-    rec = state['recoil'] * min(1, dt * 7); player.camera_pivot.rotation_x += rec; state['recoil'] -= rec  # nişan geri oturur
+    rec = state['recoil'] * min(1, dt * 7); player.camera_pivot.rotation_x += rec; state['recoil'] -= rec  # aim settles back
     state['cool'] = max(0, state['cool'] - dt); hurt.alpha = max(0, hurt.alpha - dt * 1.2)
     if not state['dead'] and held_keys['left mouse'] and W[cur].get('auto'): fire_gun()
     if anim['name']:
@@ -1368,18 +1368,18 @@ def update():
         if anim['cb'] and anim['t'] >= anim['cb_t']: cb = anim['cb']; anim['cb'] = None; cb()
         if anim['t'] >= anim['dur']: anim['name'] = None
     p, r = pose()
-    if cur == 'rifle' and state['scoped'] and not dead:  # tüfek nişanda: namlu ucu dürbünün altında, vm ile senkron
+    if cur == 'rifle' and state['scoped'] and not dead:  # rifle aimed: barrel tip under scope, synced to vm
         k = min(1, max(0, (95 - camera.fov) / 40)); p = p + (Vec3(0.02, -0.15, 0.42) - p) * k; r = r + (Vec3(0, 0, 0) - r) * k
-    if cur == 'knife':  # Y: bıçak parmak halkasında fırıldak gibi döner
+    if cur == 'knife':  # Y: knife spins in finger ring like a spinner
         if state['kspin'] and not dead: state['kspd'] = min(960, state['kspd'] + dt * 800)
         else:
             state['kspd'] = max(0, state['kspd'] - dt * 500)
-            if state['kspd'] == 0: state['kang'] += (round(state['kang'] / 360) * 360 - state['kang']) * min(1, dt * 6)  # normal tutuşa otur
+            if state['kspd'] == 0: state['kang'] += (round(state['kang'] / 360) * 360 - state['kang']) * min(1, dt * 6)  # settle back to normal hold
         state['kang'] = (state['kang'] + state['kspd'] * dt) % 360
         state['tink_t'] -= dt
-        if state['kspd'] > 200 and state['tink_t'] <= 0:  # koyu mor/siyah iz (bıçağın yayı boyunca) + metalik tınlama
+        if state['kspd'] > 200 and state['tink_t'] <= 0:  # dark purple/black trail (along blade arc) + metallic ring
             state['tink_t'] = .05; play('tink', .25)
-            for th in (62, 80, 98):  # bıçak yayının 3 noktası: kısa bir iz şeridi
+            for th in (62, 80, 98):  # 3 points along blade arc: short trail strip
                 a = math.radians(th); u = Vec3(0, math.cos(a), math.sin(a)); C = Vec3(0, -.2, 0) + Vec3(0, 0, .075)
                 e = Entity(parent=KN, model='cube', position=C + u * .19, scale=.016, color=color.hex('#2a0a3a'))
                 e.world_parent = vm; e.animate_scale(.002, duration=.3); destroy(e, delay=.35)
@@ -1389,34 +1389,34 @@ def update():
     for i, c in enumerate(crosshair):
         c.x = (-1 if i == 0 else 1 if i == 1 else 0) * (.012 + spread); c.y = (1 if i == 2 else -1 if i == 3 else 0) * (.012 + spread)
     if player.y < -10: player.position = (0, 2, -72)
-    w = W[cur]; ammo = '' if cur == 'knife' else f"Mermi {w['ammo']}/{w['mag']}" + ('  (şarjör değişiyor)' if state['reloading'] else '') + ('  (sürgü...)' if cur == 'awp' and state['cool'] > 0 else '')
-    st = ('EĞİLİK' if ctrl else ('SESSİZ' if shift else 'KOŞU')) + (' · NİŞAN' if state['scoped'] else '')
-    streak_txt = f"   Seri {state['streak']}" if state['streak'] >= 2 else ''
-    hud_txt = (f"HP {state['hp']}  Zırh {int(state['armor'])}  ${state['money']}   {ammo}\n{w['label']} | Skin: {w['skins'][w['si']]['name']}   [{st}]\n"
-                f"Dalga {state['wave']}   Öldürme {state['kills']}   Kalan bot {len(bots)}{streak_txt}   [B] Mağaza  [I] Envanter")
+    w = W[cur]; ammo = '' if cur == 'knife' else f"Ammo {w['ammo']}/{w['mag']}" + ('  (reloading)' if state['reloading'] else '') + ('  (bolt...)' if cur == 'awp' and state['cool'] > 0 else '')
+    st = ('CROUCHING' if ctrl else ('SILENT' if shift else 'RUNNING')) + (' · SCOPED' if state['scoped'] else '')
+    streak_txt = f"   Streak {state['streak']}" if state['streak'] >= 2 else ''
+    hud_txt = (f"HP {state['hp']}  Armor {int(state['armor'])}  ${state['money']}   {ammo}\n{w['label']} | Skin: {w['skins'][w['si']]['name']}   [{st}]\n"
+                f"Wave {state['wave']}   Kills {state['kills']}   Bots left {len(bots)}{streak_txt}   [B] Shop  [I] Inventory")
     set_text(hud, hud_txt)
 
 
-# ================================================================ PROFİL, ANA MENÜ, KASA
+# ================================================================ PROFILE, MAIN MENU, CASE
 import json, atexit
 from datetime import date
 KIND = lambda e: e['t'] == 'kill'
-MISSIONS = {  # id: (açıklama, hedef, ödül, sayaç fonksiyonu)
-    'head5': ('Kafadan 5 düşman vur', 5, 150, lambda e: KIND(e) and e.get('head')),
-    'knife3': ('Karambitle 3 düşman öldür', 3, 200, lambda e: KIND(e) and e.get('weapon') == 'knife'),
-    'back2': ('Arkadan 2 bıçak öldürmesi yap', 2, 250, lambda e: KIND(e) and e.get('back')),
-    'awp5': ('AWP ile 5 düşman öldür', 5, 200, lambda e: KIND(e) and e.get('weapon') == 'awp'),
-    'noscope2': ('AWP ile dürbünsüz 2 düşman öldür', 2, 350, lambda e: KIND(e) and e.get('weapon') == 'awp' and not e.get('scoped')),
-    'pistol8': ('Tabancayla 8 düşman öldür', 8, 150, lambda e: KIND(e) and e.get('weapon') == 'pistol'),
-    'rifle15': ('Tüfekle 15 düşman öldür', 15, 200, lambda e: KIND(e) and e.get('weapon') == 'rifle'),
-    'quiet5': ('Sessiz yürürken/eğilirken 5 düşman öldür', 5, 200, lambda e: KIND(e) and e.get('quiet')),
-    'far3': ('60 metreden uzaktan 3 düşman öldür', 3, 250, lambda e: KIND(e) and e.get('dist', 0) > 60),
-    'wave5': ('5. dalgaya ulaş', 1, 300, lambda e: e['t'] == 'wave' and e['n'] >= 5),
-    'smg10': ('SMG ile 10 düşman öldür', 10, 200, lambda e: KIND(e) and e.get('weapon') == 'smg'),
-    'shot3': ('Pompalıyla 3 düşman öldür', 3, 250, lambda e: KIND(e) and e.get('weapon') == 'shotgun'),
-    'clean1': ('Bir dalgayı hiç hasar almadan bitir', 1, 300, lambda e: e['t'] == 'clean'),
-    'streak8': ('Tek seferde 8 kill serisi yap', 1, 350, lambda e: e['t'] == 'kill' and state['streak'] >= 8),
-    'deagle10': ('Deagle ile 10 düşman öldür', 10, 250, lambda e: KIND(e) and e.get('weapon') == 'deagle'),
+MISSIONS = {  # id: (description, goal, reward, counter function)
+    'head5': ('Headshot 5 enemies', 5, 150, lambda e: KIND(e) and e.get('head')),
+    'knife3': ('Kill 3 enemies with the karambit', 3, 200, lambda e: KIND(e) and e.get('weapon') == 'knife'),
+    'back2': ('Get 2 backstab kills', 2, 250, lambda e: KIND(e) and e.get('back')),
+    'awp5': ('Kill 5 enemies with the AWP', 5, 200, lambda e: KIND(e) and e.get('weapon') == 'awp'),
+    'noscope2': ('No-scope 2 enemies with the AWP', 2, 350, lambda e: KIND(e) and e.get('weapon') == 'awp' and not e.get('scoped')),
+    'pistol8': ('Kill 8 enemies with the pistol', 8, 150, lambda e: KIND(e) and e.get('weapon') == 'pistol'),
+    'rifle15': ('Kill 15 enemies with the rifle', 15, 200, lambda e: KIND(e) and e.get('weapon') == 'rifle'),
+    'quiet5': ('Kill 5 enemies while silent walking/crouching', 5, 200, lambda e: KIND(e) and e.get('quiet')),
+    'far3': ('Kill 3 enemies from over 60 metres away', 3, 250, lambda e: KIND(e) and e.get('dist', 0) > 60),
+    'wave5': ('Reach wave 5', 1, 300, lambda e: e['t'] == 'wave' and e['n'] >= 5),
+    'smg10': ('Kill 10 enemies with the SMG', 10, 200, lambda e: KIND(e) and e.get('weapon') == 'smg'),
+    'shot3': ('Kill 3 enemies with the shotgun', 3, 250, lambda e: KIND(e) and e.get('weapon') == 'shotgun'),
+    'clean1': ('Complete a wave without taking damage', 1, 300, lambda e: e['t'] == 'clean'),
+    'streak8': ('Achieve a kill streak of 8 in one run', 1, 350, lambda e: e['t'] == 'kill' and state['streak'] >= 8),
+    'deagle10': ('Kill 10 enemies with the Deagle', 10, 250, lambda e: KIND(e) and e.get('weapon') == 'deagle'),
 }
 try: DATA_DIR = Path.home() / '.counter_clone'; DATA_DIR.mkdir(exist_ok=True)
 except OSError: DATA_DIR = Path(__file__).resolve().parent
@@ -1424,7 +1424,7 @@ SAVE = DATA_DIR / 'save.json'; _OLD = Path(__file__).resolve().parent / 'cc_save
 if not SAVE.exists() and _OLD.exists():
     try: SAVE.write_text(_OLD.read_text(encoding='utf-8'), encoding='utf-8')
     except OSError: pass
-FREE_CASES = 2   # günde bedava kasa hakkı
+FREE_CASES = 2   # free case opens per day
 prof = dict(credits=1500, owned={k: [0] for k in W}, equip={}, missions={}, diff=1, free=dict(date='', left=FREE_CASES))
 try:
     _d = json.loads(SAVE.read_text(encoding='utf-8'))
@@ -1466,7 +1466,7 @@ def event(t, info):
         if not add: continue
         prof['missions'][mid] += add
         if prof['missions'][mid] >= goal:
-            del prof['missions'][mid]; prof['credits'] += reward; fill_missions(); flash_msg(f'GÖREV TAMAM: +{reward} kredi', 2.0); play('draw', .6)
+            del prof['missions'][mid]; prof['credits'] += reward; fill_missions(); flash_msg(f'MISSION COMPLETE: +{reward} credits', 2.0); play('draw', .6)
     save_prof()
 
 
@@ -1474,19 +1474,19 @@ def bank():
     prof['credits'] += state['earn']; state['earn'] = 0; save_prof()
 
 
-RARITY = {'blue': ('Mil-Spec', '#4b69ff', 60), 'purple': ('Kısıtlı', '#8847ff', 25), 'pink': ('Gizli', '#d32ce6', 10),
-          'red': ('Nadir', '#eb4b4b', 4), 'gold': ('Efsanevi ★', '#ffd700', 1)}
-SKIN_R = {'Kırmızı Ağ': 'purple', 'Mavi Çelik': 'blue', 'Altın Kaplama': 'gold', 'Neon Yeşil': 'pink', 'Gece Kamuflajı': 'blue',
-          'Okyanus': 'blue', 'Kan Kırmızısı': 'purple', 'Altın': 'gold', 'Mor Gece': 'pink', 'Orman': 'blue', 'Buz': 'purple',
-          'Kızıl Ejder': 'red', 'Fade': 'pink', 'Doppler': 'purple', 'Kaplan Dişi': 'red', 'Crimson Web': 'red'}
+RARITY = {'blue': ('Mil-Spec', '#4b69ff', 60), 'purple': ('Restricted', '#8847ff', 25), 'pink': ('Classified', '#d32ce6', 10),
+          'red': ('Covert', '#eb4b4b', 4), 'gold': ('Legendary ★', '#ffd700', 1)}
+SKIN_R = {'Red Web': 'purple', 'Blue Steel': 'blue', 'Gold Plated': 'gold', 'Neon Green': 'pink', 'Night Camo': 'blue',
+          'Ocean': 'blue', 'Blood Red': 'purple', 'Gold': 'gold', 'Purple Night': 'pink', 'Forest': 'blue', 'Ice': 'purple',
+          'Red Dragon': 'red', 'Fade': 'pink', 'Doppler': 'purple', 'Tiger Tooth': 'red', 'Crimson Web': 'red'}
 SKIN_R.update({
-    'Hex Dalga': 'blue', 'Lav Çatlağı': 'red', 'Galaksi': 'pink', 'Karbon': 'blue',
-    'Krom': 'purple', 'Devre': 'pink', 'Glitch': 'pink', 'Bakır': 'purple',
-    'Mermer Kral': 'gold', 'Kan Lav': 'red', 'Gece Galaksi': 'pink', 'Kutup Krom': 'purple',
-    'Kozmik': 'gold', 'Hex Çelik': 'blue', 'Mermer': 'pink',
-    'Pembe Pop': 'pink', 'Kamuflaj Çöl': 'blue', 'Mavi Neon': 'blue', 'Urban': 'purple', 'Dalga Altın': 'gold',
-    'Meşe': 'blue', 'Kırmızı Şerit': 'purple', 'Hex Gri': 'blue', 'Altın Ateş': 'gold',
-    'Siyah Krom': 'purple', 'Uzay': 'pink', 'Magma': 'red', 'Altın Kıvılcım': 'gold', 'Hex Mavi': 'blue',
+    'Hex Wave': 'blue', 'Lava Crack': 'red', 'Galaxy': 'pink', 'Carbon': 'blue',
+    'Krom': 'purple', 'Devre': 'pink', 'Glitch': 'pink', 'Copper': 'purple',
+    'Marble King': 'gold', 'Blood Lava': 'red', 'Night Galaxy': 'pink', 'Polar Chrome': 'purple',
+    'Cosmic': 'gold', 'Hex Steel': 'blue', 'Marble': 'pink',
+    'Pink Pop': 'pink', 'Desert Camo': 'blue', 'Blue Neon': 'blue', 'Urban': 'purple', 'Wave Gold': 'gold',
+    'Oak': 'blue', 'Red Stripe': 'purple', 'Hex Gray': 'blue', 'Gold Fire': 'gold',
+    'Black Chrome': 'purple', 'Space': 'pink', 'Magma': 'red', 'Gold Spark': 'gold', 'Hex Blue': 'blue',
 })
 POOL = [(k, i) for k in W for i in range(1, len(W[k]['skins']))]
 CASE_PRICE = 500
@@ -1504,33 +1504,33 @@ menu_ui = Entity(parent=camera.ui, z=-.4, enabled=False)
 Entity(parent=menu_ui, model='quad', scale=(3, 1.2), color=color.black).alpha = .8
 Text('COUNTER-CLONE 2', parent=menu_ui, origin=(0, 0), position=(0, .3), scale=3.2, color=color.orange)
 menu_cred = Text('', parent=menu_ui, origin=(0, 0), position=(0, .2), scale=1.5, color=color.lime)
-Button(parent=menu_ui, text='OYNA', scale=(.4, .09), position=(0, .09), color=color.green, on_click=lambda: start_game())
-Button(parent=menu_ui, text='GÖREVLER', scale=(.4, .09), position=(0, -.02), color=color.azure, on_click=lambda: show_missions())
-Button(parent=menu_ui, text=f'KASA AÇ (${CASE_PRICE} kredi)', scale=(.4, .09), position=(0, -.13), color=color.orange, on_click=lambda: show_case())
-Button(parent=menu_ui, text='ÇIKIŞ', scale=(.4, .09), position=(0, -.24), color=color.red, on_click=lambda: application.quit())
-Text('Görevleri tamamla, kredi kazan, kasa aç - E ile skin değiştir', parent=menu_ui, origin=(0, 0), position=(0, -.44), scale=1, color=color.gray)
-# (ad, düşman sayısı çarpanı, isabet çarpanı)
-DIFFS = [('Kolay', .6, .8), ('Normal', 1.0, 1.0), ('Zor', 1.7, 1.25), ('Kabus', 2.4, 1.5)]
+Button(parent=menu_ui, text='PLAY', scale=(.4, .09), position=(0, .09), color=color.green, on_click=lambda: start_game())
+Button(parent=menu_ui, text='MISSIONS', scale=(.4, .09), position=(0, -.02), color=color.azure, on_click=lambda: show_missions())
+Button(parent=menu_ui, text=f'OPEN CASE (${CASE_PRICE} credits)', scale=(.4, .09), position=(0, -.13), color=color.orange, on_click=lambda: show_case())
+Button(parent=menu_ui, text='QUIT', scale=(.4, .09), position=(0, -.24), color=color.red, on_click=lambda: application.quit())
+Text('Complete missions, earn credits, open cases - E to cycle skins', parent=menu_ui, origin=(0, 0), position=(0, -.44), scale=1, color=color.gray)
+# (name, enemy count multiplier, accuracy multiplier)
+DIFFS = [('Easy', .6, .8), ('Normal', 1.0, 1.0), ('Hard', 1.7, 1.25), ('Nightmare', 2.4, 1.5)]
 
 
 def cycle_diff():
-    prof['diff'] = (prof['diff'] + 1) % len(DIFFS); diff_btn.text = f"ZORLUK: {DIFFS[prof['diff']][0]}"; save_prof()
+    prof['diff'] = (prof['diff'] + 1) % len(DIFFS); diff_btn.text = f"DIFFICULTY: {DIFFS[prof['diff']][0]}"; save_prof()
 
 
-diff_btn = Button(parent=menu_ui, text=f"ZORLUK: {DIFFS[prof['diff']][0]}", scale=(.4, .08), position=(0, -.35), color=color.violet, on_click=cycle_diff)
+diff_btn = Button(parent=menu_ui, text=f"DIFFICULTY: {DIFFS[prof['diff']][0]}", scale=(.4, .08), position=(0, -.35), color=color.violet, on_click=cycle_diff)
 
 missions_ui = Entity(parent=camera.ui, z=-.45, enabled=False)
 Entity(parent=missions_ui, model='quad', scale=(3, 1.2), color=color.black).alpha = .92
-Text('GÖREVLER', parent=missions_ui, origin=(0, 0), position=(0, .36), scale=2.5, color=color.azure)
+Text('MISSIONS', parent=missions_ui, origin=(0, 0), position=(0, .36), scale=2.5, color=color.azure)
 mission_rows = [Text('', parent=missions_ui, origin=(0, 0), position=(0, .2 - i * .14), scale=1.5, color=color.white) for i in range(3)]
-Text('Görev bitince kredi otomatik eklenir ve yeni görev gelir', parent=missions_ui, origin=(0, 0), position=(0, -.17), scale=1, color=color.gray)
-Button(parent=missions_ui, text='GERİ', scale=(.4, .08), position=(0, -.3), color=color.gray, on_click=lambda: back_missions())
+Text('Credits are added automatically when a mission is completed and a new one is assigned', parent=missions_ui, origin=(0, 0), position=(0, -.17), scale=1, color=color.gray)
+Button(parent=missions_ui, text='BACK', scale=(.4, .08), position=(0, -.3), color=color.gray, on_click=lambda: back_missions())
 
 
 def refresh_missions():
     fill_missions()
     for row, mid in zip(mission_rows, list(prof['missions'])[:3]):
-        t, goal, reward, _ = MISSIONS[mid]; row.text = f"{t}   [{prof['missions'][mid]}/{goal}]   +{reward} kredi"
+        t, goal, reward, _ = MISSIONS[mid]; row.text = f"{t}   [{prof['missions'][mid]}/{goal}]   +{reward} credits"
 
 
 def show_missions():
@@ -1542,21 +1542,21 @@ def back_missions():
 
 case_ui = Entity(parent=camera.ui, z=-.45, enabled=False)
 Entity(parent=case_ui, model='quad', scale=(3, 1.2), color=color.black).alpha = .92
-Text('KASA AÇILIYOR', parent=case_ui, origin=(0, 0), position=(0, .38), scale=2.2, color=color.orange)
+Text('OPENING CASE', parent=case_ui, origin=(0, 0), position=(0, .38), scale=2.2, color=color.orange)
 case_cred = Text('', parent=case_ui, origin=(0, 0), position=(0, .31), scale=1.3, color=color.lime)
 result_txt = Text('', parent=case_ui, origin=(0, 0), position=(0, -.2), scale=1.8, color=color.white)
-Entity(parent=case_ui, model='quad', scale=(.006, .3), color=color.yellow, z=-.2, y=.02)   # orta işaret
-case_open_btn = Button(parent=case_ui, text=f'KASAYI AÇ (${CASE_PRICE})', scale=(.27, .08), position=(-.3, -.35), color=color.orange, on_click=lambda: open_case())
-free_btn = Button(parent=case_ui, text='BEDAVA AÇ', scale=(.27, .08), position=(0, -.35), color=color.green, on_click=lambda: open_case(True))
-case_back_btn = Button(parent=case_ui, text='GERİ', scale=(.27, .08), position=(.3, -.35), color=color.gray, on_click=lambda: back_case())
+Entity(parent=case_ui, model='quad', scale=(.006, .3), color=color.yellow, z=-.2, y=.02)   # center marker
+case_open_btn = Button(parent=case_ui, text=f'OPEN CASE (${CASE_PRICE})', scale=(.27, .08), position=(-.3, -.35), color=color.orange, on_click=lambda: open_case())
+free_btn = Button(parent=case_ui, text='OPEN FREE', scale=(.27, .08), position=(0, -.35), color=color.green, on_click=lambda: open_case(True))
+case_back_btn = Button(parent=case_ui, text='BACK', scale=(.27, .08), position=(.3, -.35), color=color.gray, on_click=lambda: back_case())
 cs = dict(active=False, t=0.0, dur=6.0, x0=0.0, x1=0.0, win=None, last=-1, strip=None, cards=[])
 CW = .21
 
 
 def refresh_menu():
-    menu_cred.text = f"Kredi: {prof['credits']}   |   Skin: {sum(len(v) - 1 for v in prof['owned'].values())}/{len(POOL)}"
-    case_cred.text = f"Kredi: {prof['credits']}"
-    free_btn.text = f"BEDAVA AÇ ({free_left()}/{FREE_CASES})"
+    menu_cred.text = f"Credits: {prof['credits']}   |   Skins: {sum(len(v) - 1 for v in prof['owned'].values())}/{len(POOL)}"
+    case_cred.text = f"Credits: {prof['credits']}"
+    free_btn.text = f"OPEN FREE ({free_left()}/{FREE_CASES})"
 
 
 def show_case():
@@ -1568,7 +1568,7 @@ def back_case():
     case_ui.enabled = False; menu_ui.enabled = True; refresh_menu()
 
 
-def free_left():  # her gün FREE_CASES bedava hak; tarih değişince otomatik yenilenir
+def free_left():  # FREE_CASES free opens per day; resets automatically when the date changes
     today = date.today().isoformat()
     if prof['free'].get('date') != today:
         prof['free'] = dict(date=today, left=FREE_CASES); save_prof()
@@ -1578,10 +1578,10 @@ def free_left():  # her gün FREE_CASES bedava hak; tarih değişince otomatik y
 def open_case(free=False):
     if cs['active']: return
     if free:
-        if free_left() <= 0: result_txt.text = 'Bugünlük bedava kasa bitti'; result_txt.color = color.red; return
+        if free_left() <= 0: result_txt.text = 'No free cases left today'; result_txt.color = color.red; return
         prof['free']['left'] -= 1
     else:
-        if prof['credits'] < CASE_PRICE: result_txt.text = 'Yetersiz kredi'; result_txt.color = color.red; return
+        if prof['credits'] < CASE_PRICE: result_txt.text = 'Not enough credits'; result_txt.color = color.red; return
         prof['credits'] -= CASE_PRICE
     save_prof(); refresh_menu(); result_txt.text = ''
     if cs['strip']: destroy(cs['strip'])
@@ -1607,9 +1607,9 @@ def case_tick(dt):
     if p >= 1:
         cs['active'] = False; k, si = cs['win']; name = W[k]['skins'][si]['name']; r = RARITY[rar(k, si)]
         if si in prof['owned'][k]:
-            prof['credits'] += 100; extra = '  (kopya: +100 kredi)'
+            prof['credits'] += 100; extra = '  (duplicate: +100 credits)'
         else:
-            prof['owned'][k].append(si); prof['owned'][k].sort(); extra = '  YENİ!'
+            prof['owned'][k].append(si); prof['owned'][k].sort(); extra = '  NEW!'
         prof['equip'][k] = si; W[k]['si'] = si; apply_skin(k); save_prof(); refresh_menu()
         result_txt.text = f"{W[k]['label']} | {name}  [{r[0]}]{extra}"; result_txt.color = color.hex(r[1]); play('draw', .6)
         case_open_btn.color = color.orange
